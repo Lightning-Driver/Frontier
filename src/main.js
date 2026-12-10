@@ -1,0 +1,440 @@
+import * as THREE from 'three';
+import { WORLD_CONFIG } from './config/worldConfig.js';
+import { DayNightLighting } from './world/lighting.js';
+import { buildEasternTerrain, getTerrainHeight } from './world/terrain.js';
+import { createCreekWater } from './world/water.js';
+import { createVillageMaterialLibrary } from './world/textures.js';
+import { createWorldFeatureManager } from './world/worldFeatures.js';
+import { DEFAULT_CHARACTER_TRAITS } from './character/characterSchema.js';
+import { createCharacterRig } from './character/characterRig.js';
+import { DEFAULT_HORSE_TRAITS } from './character/horseSchema.js';
+import { createHorseRig } from './character/horseRig.js';
+import { createWagonManager } from './vehicles/wagonManager.js';
+import { createNpcWorldSimulation } from './npc/npcWorldSim.js';
+import { createNpcHydrator } from './npc/npcHydrator.js';
+import { createNpcMemoryStore } from './npc/npcMemory.js';
+import { PlayerController } from './controls/playerController.js';
+import { createCharacterCreator } from './ui/characterCreator.js';
+import { createOutfitterShop } from './ui/outfitterShop.js';
+import { createProvisionsShop } from './ui/provisionsShop.js';
+import { createSurvivalUI } from './ui/survivalUI.js';
+import { createHUD } from './ui/hud.js';
+import { createAudioManager } from './audio/audioManager.js';
+import { createSurvivalState } from './survival/survivalState.js';
+import { createCampfireSystem } from './survival/campfireSystem.js';
+import { createGoldPanningSystem } from './survival/goldPanning.js';
+import { createCombatSystem } from './combat/combatSystem.js';
+import { createCombatUI } from './combat/combatUI.js';
+import { createPhysicalGearRenderer } from './combat/gearModels.js';
+import { createContractSystem } from './livelihoods/contractSystem.js';
+import { createStableSystem } from './livelihoods/stableSystem.js';
+import { createStableShop } from './ui/stableShop.js';
+
+const container = document.getElementById('app');
+
+// Renderer setup with stylized filmic tone mapping & soft shadows (cap pixelRatio at 1.5 for smooth 60 FPS on HiDPI)
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+container.appendChild(renderer.domElement);
+
+// Scene & Camera (wide atmospheric FOV, extended far plane for vast frontier vistas & distant peaks)
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.1, 1450);
+
+// Shared world registries across all settlements, villages, wonders & infrastructure
+const colliders = [];
+const walkableSurfaces = [];
+const ladders = [];
+const animatedFlames = [];
+const smokePuffs = [];
+const interactables = [];
+
+const lighting = new DayNightLighting(scene);
+const sharedMats = createVillageMaterialLibrary(lighting);
+
+// 1. Chunked Multi-LOD Streaming 40 km x 25 km Multi-Biome Terrain, Forests, Cacti & Boulders
+const terrainStreamer = buildEasternTerrain(scene, colliders);
+
+// 2. Streaming Atlantic Ocean, 7 Natural Lakes, 6 Frontier Rivers & All Waterfalls
+const water = createCreekWater(scene, lighting);
+
+// 3. Data-Driven Streaming Settlements, Native American Villages & 10 3D Exploration Wonders
+const worldFeatures = createWorldFeatureManager(scene, lighting, sharedMats, {
+  colliders,
+  walkableSurfaces,
+  ladders,
+  animatedFlames,
+  smokePuffs,
+  interactables
+});
+
+// Build Port Merrick immediately so cobblestones, buildings & harbor frame the Character Creator on frame 0!
+const spawnAnchor = WORLD_CONFIG.settlements.portMerrick.spawn;
+terrainStreamer.update({ x: spawnAnchor.x, z: spawnAnchor.z }, { burstImmediate: true });
+worldFeatures.ensureBuiltNear(spawnAnchor.x, spawnAnchor.z);
+
+// 4. Modular Stylized Player Character Rig (spring hair/beard physics + multi-zone hitboxes) & Starting Horse Rig
+const characterRig = createCharacterRig(DEFAULT_CHARACTER_TRAITS);
+scene.add(characterRig.group);
+
+const horseRig = createHorseRig(DEFAULT_HORSE_TRAITS);
+scene.add(horseRig.group);
+
+// 4b. Complex Interactable Wagons (1-Horse Buckboard & Buggy, 2-Horse Prairie Schooner, 4-Horse Concord Stagecoach)
+const wagonManager = createWagonManager(scene, lighting);
+
+// Subtle warm portrait key/fill light active ONLY during Creator & Shop Fitting (keep visible=true always so NUM_POINT_LIGHTS never changes & triggers shader recompile freeze!)
+const creatorFillLight = new THREE.PointLight(0xfff0d8, 2.35, 9.5, 1.2);
+creatorFillLight.visible = true;
+const _fillLightTarget = new THREE.Vector3();
+scene.add(creatorFillLight);
+
+// 5. Controls, Creator Orbit Camera, 1st/3rd Person Camera, Horse Riding, Wagon Driving & Developer Fly Mode
+const controller = new PlayerController(
+  camera,
+  renderer.domElement,
+  colliders,
+  walkableSurfaces,
+  ladders,
+  {
+    dynamicColliderFn: terrainStreamer.getNearbyColliders,
+    onTeleport: (x, z) => {
+      terrainStreamer.update({ x, z }, { burstImmediate: true });
+      worldFeatures.ensureBuiltNear(x, z);
+    },
+    characterRig,
+    horseRig,
+    wagonManager,
+    interactables,
+    startInCreator: true
+  }
+);
+scene.add(controller.getLeadRopeMesh());
+controller.snapToGround();
+
+// Spawn showcase interactable wagons along Port Merrick Main Cobblestone Ave (plus Hollowbrook & Ashford Creek!)
+// Ground-safe support height: allows cobblestones, sidewalks, docks & bridges within 1.15m of terrain,
+// NEVER snapping NPCs, horses, or wagons onto building roofs or upper floors!
+const sampleSupportY = (x, z, refY = null) => {
+  const groundY = getTerrainHeight(x, z);
+  const cappedRef = refY !== null ? Math.min(refY, groundY + 1.15) : groundY + 1.15;
+  const sup = controller._getSupportHeight(x, z, cappedRef);
+  return sup > groundY + 1.65 ? groundY : sup;
+};
+creatorFillLight.position.set(
+  camera.position.x + (controller.position.x - camera.position.x) * 0.25,
+  controller.position.y + 0.15,
+  camera.position.z + (controller.position.z - camera.position.z) * 0.25
+);
+
+// 6. Off-Screen Dynamic Frontier NPC Simulation & Pooled 3D NPC Hydrator (Phase 1 + Phase 2!)
+const npcSim = createNpcWorldSimulation();
+const npcHydrator = createNpcHydrator(scene, npcSim, {
+  lighting,
+  getSupportHeight: (x, z, refY) => sampleSupportY(x, z, refY),
+  collidesHorizontal: (x, y, z, r, cx, cz, ig) => controller._collidesHorizontal(x, y, z, r, cx, cz, ig)
+});
+controller.setNpcHydrator(npcHydrator);
+
+// 7. Survival State, Campfire System, Specific Gold Panning Claims, Shops, HUD & Procedural Audio
+const survivalState = createSurvivalState();
+const campfireSystem = createCampfireSystem({ scene, sharedMats, lighting, animatedFlames });
+const goldPanning = createGoldPanningSystem({ scene, sharedMats, survivalState });
+
+const hud = createHUD(lighting, controller, renderer, terrainStreamer, npcSim, npcHydrator);
+const audio = createAudioManager({ animatedFlames });
+const characterCreator = createCharacterCreator({
+  characterRig,
+  horseRig,
+  controller,
+  lighting
+});
+const survivalUI = createSurvivalUI({
+  survivalState,
+  controller,
+  characterRig,
+  lighting,
+  npcSim,
+  campfireSystem,
+  goldPanning,
+  audio
+});
+
+const combat = createCombatSystem({
+  scene,
+  camera,
+  controller,
+  characterRig,
+  survivalState,
+  npcHydrator,
+  audio,
+  colliders,
+  terrainStreamer
+});
+const combatUI = createCombatUI({ combatSystem: combat, controller });
+const physicalGear = createPhysicalGearRenderer({ characterRig, horseRig, survivalState });
+const npcMemory = createNpcMemoryStore();
+const stableSystem = createStableSystem({
+  scene,
+  wagonManager,
+  npcSim,
+  interactables,
+  getSupportHeight: sampleSupportY
+});
+const contractSystem = createContractSystem({ npcSim, survivalState, characterRig, npcMemory, stableSystem });
+const stableShop = createStableShop({
+  stableSystem,
+  survivalState,
+  contractSystem,
+  wagonManager,
+  controller,
+  audio
+});
+survivalState.bindNearbyWagonResolver(() =>
+  (controller.activeWagon && (controller.activeWagon.isOwned || controller.activeWagon.isRented))
+    ? controller.activeWagon
+    : wagonManager.findNearestPlayerWagon(controller.position, 22)
+);
+hud.bindDialogueSystems({ characterRig, survivalState, combat, npcMemory, contractSystem, wagonManager, stableSystem });
+
+npcHydrator.onNpcFireShot = (shot) => combat.fireNpcShot(shot);
+npcHydrator.onOutlawAlert = (msg) => combatUI.showAlert(msg, 5.0);
+npcHydrator.onGunshotNotified = (pos) => npcMemory.recordGunshot(pos, performance.now() * 0.001);
+
+const devAmbushBtn = document.getElementById('dev-spawn-ambush');
+if (devAmbushBtn) {
+  devAmbushBtn.addEventListener('click', () => {
+    controller.setDevMode(false);
+    const fx = -Math.sin(controller.yaw);
+    const fz = -Math.cos(controller.yaw);
+    npcHydrator.spawnOutlawAmbushNear(controller.position, fx, fz);
+    controller.requestPointerLock();
+  });
+}
+
+let outfitterShop = null;
+const provisionsShop = createProvisionsShop({
+  survivalState,
+  controller,
+  audio,
+  onOpenWardrobe: (shopRef) => {
+    const outfitter = interactables.find(
+      (it) => it.type === 'outfitter_shop' && it.settlementName === shopRef?.settlementName
+    ) || shopRef;
+    outfitterShop?.open(outfitter);
+  }
+});
+outfitterShop = createOutfitterShop({
+  characterRig,
+  controller,
+  survivalState,
+  audio,
+  onOpenProvisions: (shopRef) => provisionsShop.open(shopRef, 'provisions')
+});
+
+controller.onOpenCreator = () => characterCreator.open();
+controller.onOpenShop = (shop) => outfitterShop.open(shop);
+controller.onOpenProvisions = (shop) => provisionsShop.open(shop, 'provisions');
+controller.isGameplayBlocked = () =>
+  survivalState.isDead || provisionsShop.isOpen() || stableShop.isOpen() || survivalUI.isAnyModalOpen();
+controller.getStaminaRatio = () => survivalState.stamina / 100;
+controller.hasLimp = () => survivalState.limpTimer > 0;
+controller.isWeaponArmed = () => combat.isArmed();
+controller.isWeaponAiming = () => combat.isAiming();
+controller.onHorseFollowToast = (msg, tone) => survivalState.pushToast(msg, tone);
+controller.getCaravanToFollow = () => {
+  const activeId = contractSystem.getActiveCaravanGroupId();
+  if (activeId !== -1) {
+    const grp = npcSim.groups.find((g) => g.id === activeId);
+    if (grp) return grp;
+  }
+  // Fallback: nearest caravan or merchant convoy within 65m
+  let best = null;
+  let bestD = 65;
+  for (let i = 0; i < npcSim.groups.length; i++) {
+    const g = npcSim.groups[i];
+    if (g.kind !== 'caravan' && g.kind !== 'merchant_convoy') continue;
+    const d = Math.hypot(controller.position.x - g.x, controller.position.z - g.z);
+    if (d < bestD) { bestD = d; best = g; }
+  }
+  return best;
+};
+controller.onFallImpact = (impactSpeed) => {
+  if (controller.devMode || survivalState.isDead) return;
+  const dmg = survivalState.applyFallImpact(impactSpeed, document.getElementById('hud-title')?.textContent || 'the frontier');
+  if (dmg > 0) audio.foley.playHurtSound?.();
+};
+controller.getExtraInteractionPrompt = () => {
+  // 0. Nearby Livery & Stables Corral / Barn -> Buy/Rent finite horses & wagons, or take Horse Delivery jobs!
+  const nearStable = stableSystem.getNearestStable(controller.position, 17.5);
+  if (nearStable) {
+    return {
+      key: 'E',
+      text: `Livery & Stables — ${nearStable.settlementName} (${nearStable.horses.length} horses, ${nearStable.wagons.length} wagons)`,
+      onTrigger: () => stableShop.open(nearStable.settlementId)
+    };
+  }
+  // 1. Nearby Campfire -> Cook & Rest
+  const fire = campfireSystem.getNearestCampfire(controller.position, 3.6);
+  if (fire) {
+    return {
+      key: 'E',
+      text: 'Tend Campfire — Cook, Brew Coffee & Rest',
+      onTrigger: () => survivalUI.openCampfire()
+    };
+  }
+  // 2. Nearby Gold Panning Claim or River Shallow
+  const panSpot = goldPanning.queryPanningSpot(controller.position);
+  if (panSpot) {
+    if (survivalState.hasItem('gold_pan')) {
+      const remNote = panSpot.kind === 'claim' ? ` · ${Math.ceil(panSpot.remainingRichPans)} rich pans left` : '';
+      return {
+        key: 'E',
+        text: `Pan for Gold — ${panSpot.name} (${panSpot.tierLabel}${remNote})`,
+        onTrigger: () => survivalUI.startPanning(panSpot)
+      };
+    }
+    if (survivalState.hasItem('canteen_empty') || survivalState.thirst < 94) {
+      return {
+        key: 'E',
+        text: `Drink / Refill Canteen at ${panSpot.riverName} · (Need Iron Gold Pan $8 to pan ${panSpot.name})`,
+        onTrigger: () => {
+          if (survivalState.refillCanteen(panSpot.riverName)) {
+            audio.foley.playConsumeSound?.('drink');
+          }
+        }
+      };
+    }
+    return {
+      key: 'E',
+      text: `${panSpot.name} (${panSpot.tierLabel}) — Buy Iron Gold Pan ($8) at General Store to pan here`,
+      onTrigger: () => survivalUI.showToast('Visit any Outfitter / General Store counter to buy an Iron Gold Pan ($8)!', 'info')
+    };
+  }
+  // 3. Nearby Lake or Settlement Well -> Refill Canteen / Drink
+  const waterSrc = goldPanning.queryFreshWaterSource(controller.position);
+  if (waterSrc && (survivalState.hasItem('canteen_empty') || survivalState.thirst < 94)) {
+    return {
+      key: 'E',
+      text: survivalState.hasItem('canteen_empty')
+        ? `Refill Brass Canteen & Drink — ${waterSrc.name}`
+        : `Drink Fresh Water — ${waterSrc.name}`,
+      onTrigger: () => {
+        if (survivalState.refillCanteen(waterSrc.name)) {
+          audio.foley.playConsumeSound?.('drink');
+        }
+      }
+    };
+  }
+  return null;
+};
+
+// Resize handling (keeps creator frustum framing aligned cleanly)
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  controller.handleResize();
+});
+
+// Main loop
+const clock = new THREE.Clock();
+let elapsed = 0;
+const _playerLookDir = new THREE.Vector3();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  elapsed += dt;
+
+  const eqSpec = combat.getEquippedWeaponSpec();
+  characterRig.setAimingPose(
+    Boolean(eqSpec) && !controller.isInPortraitMode(),
+    Boolean(eqSpec?.twoHanded),
+    combat.getAimHand(),
+    combat.isAiming()
+  );
+  physicalGear.sync();
+
+  controller.update(dt);
+  combat.update(dt);
+
+  // Keep subtle warm studio/fitting fill light tracking active Creator OR Shop subject, fade intensity to 0 in gameplay
+  // (Keep creatorFillLight.visible = true permanently so WebGL never recompiles all scene shaders on transition!)
+  if (controller.isInPortraitMode()) {
+    const focus = controller._creatorCurrentWorld;
+    _fillLightTarget.set(
+      camera.position.x + (focus.x - camera.position.x) * 0.24,
+      focus.y + 0.72,
+      camera.position.z + (focus.z - camera.position.z) * 0.24
+    );
+    creatorFillLight.position.lerp(_fillLightTarget, Math.min(1, dt * 10));
+    const targetIntensity = controller.isInShop() ? 3.2 : 2.35;
+    creatorFillLight.intensity = THREE.MathUtils.lerp(creatorFillLight.intensity, targetIntensity, Math.min(1, dt * 6));
+  } else if (creatorFillLight.intensity > 0) {
+    creatorFillLight.intensity = THREE.MathUtils.lerp(creatorFillLight.intensity, 0, Math.min(1, dt * 8));
+    if (creatorFillLight.intensity < 0.02) {
+      creatorFillLight.intensity = 0;
+    }
+  }
+
+  terrainStreamer.update(controller.position);
+  worldFeatures.update(controller.position);
+  const prevSimDays = npcSim.simDays;
+  npcSim.update(dt, lighting.paused ? 0 : lighting.cycleSpeed);
+  const simDaysDelta = Math.max(0, npcSim.simDays - prevSimDays);
+  survivalState.update(dt, { controller, lighting, characterRig, animatedFlames });
+  contractSystem.update(dt, controller.position);
+  stableSystem.update(dt, controller.position, simDaysDelta);
+  stableSystem.updateExtraHorses(dt, controller.position, controller.horsePosition, controller.horseYaw);
+  goldPanning.update(dt, controller.position, simDaysDelta);
+  const pYaw = controller.activeWagon ? controller.activeWagon.yaw : (controller.isMounted ? controller.horseYaw : controller.bodyYaw);
+  const pSpeed = controller.activeWagon ? Math.abs(controller.activeWagon.speed) : (controller.isMounted ? Math.abs(controller._horseSpeed) : controller._lastHorizontalSpeed);
+  camera.getWorldDirection(_playerLookDir);
+  npcHydrator.update(dt, controller.position, lighting.timeHours, {
+    playerSpeed: pSpeed,
+    playerDirX: Math.sin(pYaw),
+    playerDirZ: Math.cos(pYaw),
+    playerMountedOrWagon: Boolean(controller.isMounted || controller.activeWagon),
+    playerWeaponArmed: combat.isArmed(),
+    playerWeaponAiming: combat.isAiming(),
+    playerLookDir: _playerLookDir,
+    activeCaravanGroupId: contractSystem.getActiveCaravanGroupId()
+  });
+  lighting.update(dt, camera.position);
+  water.update(elapsed, camera.position);
+
+  // Animate campfire flames
+  for (let i = 0; i < animatedFlames.length; i++) {
+    const s = 1 + Math.sin(elapsed * 14 + i) * 0.12 + Math.cos(elapsed * 21 + i * 2) * 0.08;
+    animatedFlames[i].scale.set(1, s, 1);
+  }
+
+  // Animate foundry chimney, steam locomotive, and steamship funnel smoke puffs
+  for (let i = 0; i < smokePuffs.length; i++) {
+    const p = smokePuffs[i];
+    const t = (elapsed * p.speed + p.phase) % 1.0;
+    const ease = t * (2 - t);
+    p.mesh.position.set(
+      p.baseX + p.driftX * t * t,
+      p.baseY + p.rise * ease,
+      p.baseZ + p.driftZ * t + Math.sin(elapsed * 1.4 + i) * 0.45 * t
+    );
+    const fade = Math.sin(t * Math.PI);
+    const sc = p.baseScale * (0.45 + t * 2.1) * Math.max(0.05, fade);
+    p.mesh.scale.setScalar(sc);
+  }
+
+  hud.update(dt);
+  survivalUI.update(dt);
+  combatUI.update(dt);
+  audio.update(dt, { controller, lighting });
+  renderer.render(scene, camera);
+}
+
+animate();

@@ -1,0 +1,458 @@
+// 1865 Frontier Item Catalog: Provisions, Drinks, Medical, Camp Gear, Prospector Tools, Firearms & Placer Gold
+// Shared across Inventory/Hotbar, General Provisions & Assayer Shops, Campfire Cooking, and Gold Panning.
+
+export const ITEM_CATEGORY = Object.freeze({
+  GEAR: 'gear',
+  FOOD: 'food',
+  DRINK: 'drink',
+  MEDICAL: 'medical',
+  TOOL: 'tool',
+  WEAPON: 'weapon',
+  AMMO: 'ammo',
+  VALUABLE: 'valuable'
+});
+
+export const ITEM_CATALOG = Object.freeze({
+  // --- Physical Carry Gear (Packs, Holster, Shoulder Sling & Horse Saddle Scabbard) ---
+  trail_pack: {
+    id: 'trail_pack',
+    name: 'Canvas & Leather Trail Pack',
+    shortName: 'Trail Pack',
+    category: ITEM_CATEGORY.GEAR,
+    icon: '🎒',
+    price: 10.0,
+    sellPrice: 5.0,
+    isPack: true,
+    maxOwned: 99, // 1 on player's back + up to 2 on horse + extra packs stored in owned/rented wagons!
+    description: 'Wear 1 on your back (+8 slots), strap up to 2 onto your horse (+8 each), and load extra packs into any owned or rented wagon!',
+    usable: false
+  },
+  leather_holster: {
+    id: 'leather_holster',
+    name: 'Leather Gun Holster',
+    shortName: 'Holster',
+    category: ITEM_CATEGORY.GEAR,
+    icon: '🥾',
+    price: 8.0,
+    sellPrice: 4.0,
+    maxOwned: 2,
+    isCarryGear: true,
+    description: 'Tooled leather hip holster for a Revolver (choose Right or Left hip in Satchel [I]). Buy a 2nd holster to dual-wield two Revolvers!',
+    usable: false
+  },
+  rifle_sling: {
+    id: 'rifle_sling',
+    name: 'Leather Shoulder Sling',
+    shortName: 'Shoulder Sling',
+    category: ITEM_CATEGORY.GEAR,
+    icon: '🎗️',
+    price: 6.0,
+    sellPrice: 3.0,
+    unique: true,
+    isCarryGear: true,
+    description: 'Diagonal leather back sling. Lets you sling a Carbine Rifle or Coach Shotgun across your back on foot.',
+    usable: false
+  },
+  saddle_scabbard: {
+    id: 'saddle_scabbard',
+    name: 'Horse Saddle Scabbard',
+    shortName: 'Saddle Scabbard',
+    category: ITEM_CATEGORY.GEAR,
+    icon: '🐎',
+    price: 12.0,
+    sellPrice: 6.0,
+    unique: true,
+    isCarryGear: true,
+    description: 'Stiff leather rifle boot strapped under your horse’s right saddle fender. Holds a spare Rifle or Coach Shotgun.',
+    usable: false
+  },
+
+  // --- Provisions (Food) ---
+  hardtack: {
+    id: 'hardtack',
+    name: 'Hardtack Biscuits',
+    shortName: 'Hardtack',
+    category: ITEM_CATEGORY.FOOD,
+    icon: '🍞',
+    price: 1.5,
+    sellPrice: 0.75,
+    description: 'Dry trail rations that keep forever. Restores +22 Hunger (-4 Thirst).',
+    usable: true,
+    effects: { hunger: 22, thirst: -4, health: 2 }
+  },
+  jerky: {
+    id: 'jerky',
+    name: 'Smoked Beef Jerky',
+    shortName: 'Jerky',
+    category: ITEM_CATEGORY.FOOD,
+    icon: '🥩',
+    price: 3.0,
+    sellPrice: 1.5,
+    description: 'Tough, peppered frontier jerky. Restores +36 Hunger (-3 Thirst) and +5 Health.',
+    usable: true,
+    effects: { hunger: 36, thirst: -3, health: 5 }
+  },
+  salted_pork: {
+    id: 'salted_pork',
+    name: 'Raw Salted Pork',
+    shortName: 'Raw Pork',
+    category: ITEM_CATEGORY.FOOD,
+    icon: '🥓',
+    price: 2.5,
+    sellPrice: 1.25,
+    description: 'Best cooked at a campfire for a hearty meal. Raw: +16 Hunger, -6 Thirst.',
+    usable: true,
+    cookResult: 'cooked_pork',
+    effects: { hunger: 16, thirst: -6 }
+  },
+  cooked_pork: {
+    id: 'cooked_pork',
+    name: 'Skillet-Fried Pork',
+    shortName: 'Fried Pork',
+    category: ITEM_CATEGORY.FOOD,
+    icon: '🍖',
+    price: 5.5,
+    sellPrice: 3.0,
+    description: 'Hot, sizzling campfire meal. Restores +58 Hunger, +14 Health & +15 Warmth.',
+    usable: true,
+    shopHidden: true,
+    effects: { hunger: 58, health: 14, warmth: 15 }
+  },
+  baked_beans: {
+    id: 'baked_beans',
+    name: 'Tin of Frontier Beans',
+    shortName: 'Beans',
+    category: ITEM_CATEGORY.FOOD,
+    icon: '🥫',
+    price: 3.5,
+    sellPrice: 1.75,
+    description: 'Filling camp staple. Restores +42 Hunger, +8 Thirst & +6 Health.',
+    usable: true,
+    effects: { hunger: 42, thirst: 8, health: 6 }
+  },
+
+  // --- Drinks & Hydration ---
+  canteen_full: {
+    id: 'canteen_full',
+    name: 'Brass Canteen (Water)',
+    shortName: 'Canteen',
+    category: ITEM_CATEGORY.DRINK,
+    icon: '💧',
+    price: 4.0,
+    sellPrice: 2.0,
+    description: 'Clean drinking water (+48 Thirst, +14 Stamina). Refill free at any river, lake, or town well.',
+    usable: true,
+    emptyTransform: 'canteen_empty',
+    effects: { thirst: 48, stamina: 14 }
+  },
+  canteen_empty: {
+    id: 'canteen_empty',
+    name: 'Brass Canteen (Empty)',
+    shortName: 'Empty Canteen',
+    category: ITEM_CATEGORY.TOOL,
+    icon: '🫙',
+    price: 2.5,
+    sellPrice: 1.0,
+    description: 'Walk to any river, creek, lake, or well and press E to refill for free.',
+    usable: false,
+    shopHidden: true
+  },
+  coffee_tin: {
+    id: 'coffee_tin',
+    name: 'Roasted Coffee Grounds',
+    shortName: 'Coffee Tin',
+    category: ITEM_CATEGORY.DRINK,
+    icon: '🫘',
+    price: 3.0,
+    sellPrice: 1.5,
+    description: 'Brew over a campfire into Hot Tin Coffee for warmth and stamina.',
+    usable: false,
+    cookResult: 'campfire_coffee'
+  },
+  campfire_coffee: {
+    id: 'campfire_coffee',
+    name: 'Hot Tin Coffee',
+    shortName: 'Hot Coffee',
+    category: ITEM_CATEGORY.DRINK,
+    icon: '☕',
+    price: 4.0,
+    sellPrice: 2.0,
+    description: 'Steaming frontier coffee. Restores +34 Thirst, +32 Warmth, +30 Stamina & +8 Health.',
+    usable: true,
+    shopHidden: true,
+    effects: { thirst: 34, warmth: 32, stamina: 30, health: 8 }
+  },
+  whiskey: {
+    id: 'whiskey',
+    name: 'Rye Whiskey Flask',
+    shortName: 'Whiskey',
+    category: ITEM_CATEGORY.DRINK,
+    icon: '🥃',
+    price: 6.0,
+    sellPrice: 3.0,
+    description: 'Takes the chill off a mountain night. +14 Thirst, +26 Warmth & +10 Health.',
+    usable: true,
+    effects: { thirst: 14, warmth: 26, health: 10 }
+  },
+
+  // --- Medical & Camp Gear ---
+  bandage: {
+    id: 'bandage',
+    name: 'Linen Bandage',
+    shortName: 'Bandage',
+    category: ITEM_CATEGORY.MEDICAL,
+    icon: '🩹',
+    price: 5.0,
+    sellPrice: 2.5,
+    description: 'Stops active bleeding immediately and restores +20 Health.',
+    usable: true,
+    effects: { stopBleeding: true, health: 20 }
+  },
+  laudanum: {
+    id: 'laudanum',
+    name: 'Apothecary Tonic',
+    shortName: 'Tonic',
+    category: ITEM_CATEGORY.MEDICAL,
+    icon: '🧪',
+    price: 12.0,
+    sellPrice: 6.0,
+    description: 'Strong frontier medicine. Stops bleeding, cures leg limp, and restores +48 Health.',
+    usable: true,
+    effects: { stopBleeding: true, cureLimp: true, health: 48 }
+  },
+  camp_kit: {
+    id: 'camp_kit',
+    name: 'Flint & Tinder Camp Kit',
+    shortName: 'Camp Kit',
+    category: ITEM_CATEGORY.TOOL,
+    icon: '🔥',
+    price: 6.0,
+    sellPrice: 3.0,
+    description: 'Use outdoors on dry ground to pitch a crackling campfire for warmth, cooking & resting.',
+    usable: true,
+    action: 'pitch_campfire'
+  },
+
+  // --- Prospector & Livelihood Tools ---
+  gold_pan: {
+    id: 'gold_pan',
+    name: 'Iron Gold Pan',
+    shortName: 'Gold Pan',
+    category: ITEM_CATEGORY.TOOL,
+    icon: '🪙',
+    price: 8.0,
+    sellPrice: 4.0,
+    unique: true,
+    description: 'Required to pan for placer gold in riverbanks, waterfalls & rich western claims.',
+    usable: false
+  },
+  sluice_shovel: {
+    id: 'sluice_shovel',
+    name: "Prospector's Trench Shovel",
+    shortName: 'Shovel',
+    category: ITEM_CATEGORY.TOOL,
+    icon: '⛏️',
+    price: 18.0,
+    sellPrice: 9.0,
+    unique: true,
+    description: 'Passive upgrade: dig deeper paydirt for +65% panning yield & higher nugget odds.',
+    usable: false
+  },
+
+  // --- Starter Firearms & Ammo (Gunsmith Counter) ---
+  revolver_colt: {
+    id: 'revolver_colt',
+    name: '1865 Frontier Revolver',
+    shortName: 'Revolver',
+    category: ITEM_CATEGORY.WEAPON,
+    icon: '🔫',
+    price: 28.0,
+    sellPrice: 14.0,
+    maxOwned: 2,
+    description: 'Six-chamber .44 single-action revolver. Own 2 Leather Holsters to carry & dual-wield a matched pair!',
+    usable: false
+  },
+  carbine_rifle: {
+    id: 'carbine_rifle',
+    name: 'Lever-Action Carbine',
+    shortName: 'Carbine',
+    category: ITEM_CATEGORY.WEAPON,
+    icon: '🎯',
+    price: 46.0,
+    sellPrice: 23.0,
+    unique: true,
+    description: 'Long-range .44-40 repeating rifle with deep iron-sight zoom and lethal stopping power.',
+    usable: false
+  },
+  coach_shotgun: {
+    id: 'coach_shotgun',
+    name: 'Double-Barrel Coach Shotgun',
+    shortName: 'Shotgun',
+    category: ITEM_CATEGORY.WEAPON,
+    icon: '💥',
+    price: 36.0,
+    sellPrice: 18.0,
+    unique: true,
+    description: 'Side-by-side 12-gauge scattergun. Devastating short-range buckshot spread and thunderous blast.',
+    usable: false
+  },
+  ammo_revolver: {
+    id: 'ammo_revolver',
+    name: '.44 Revolver Cartridges (×12)',
+    shortName: '.44 Ammo',
+    category: ITEM_CATEGORY.AMMO,
+    icon: '🔸',
+    price: 4.0,
+    sellPrice: 0.25,
+    buyGrantQty: 12,
+    description: 'Twelve .44 caliber metallic cartridges for the 1865 Frontier Revolver.',
+    usable: false
+  },
+  ammo_rifle: {
+    id: 'ammo_rifle',
+    name: '.44-40 Carbine Rounds (×12)',
+    shortName: 'Rifle Ammo',
+    category: ITEM_CATEGORY.AMMO,
+    icon: '🔹',
+    price: 5.5,
+    sellPrice: 0.35,
+    buyGrantQty: 12,
+    description: 'Twelve high-velocity long-range cartridges for the Lever-Action Carbine.',
+    usable: false
+  },
+  ammo_shotgun: {
+    id: 'ammo_shotgun',
+    name: '12-Gauge Buckshot Shells (×8)',
+    shortName: '12G Shells',
+    category: ITEM_CATEGORY.AMMO,
+    icon: '🟥',
+    price: 4.5,
+    sellPrice: 0.4,
+    buyGrantQty: 8,
+    description: 'Eight brass-base 12-gauge buckshot shells for the Double-Barrel Coach Shotgun.',
+    usable: false
+  },
+
+  // --- Placer Gold & Valuables (Earned via Gold Panning, Sold at Assayer/General Store) ---
+  gold_flake: {
+    id: 'gold_flake',
+    name: 'Placer Gold Flakes',
+    shortName: 'Gold Flakes',
+    category: ITEM_CATEGORY.VALUABLE,
+    icon: '✨',
+    price: 5.0,
+    sellPrice: 3.5,
+    shopHidden: true,
+    description: 'Fine golden flecks washed from river sand. Sell at any General Store or Outfitters.',
+    usable: false
+  },
+  gold_dust: {
+    id: 'gold_dust',
+    name: 'Vial of Gold Dust',
+    shortName: 'Gold Dust',
+    category: ITEM_CATEGORY.VALUABLE,
+    icon: '🟨',
+    price: 11.0,
+    sellPrice: 8.5,
+    shopHidden: true,
+    description: 'A heavy pinch of pure western gold dust. Assayers pay strong coin for it.',
+    usable: false
+  },
+  gold_nugget: {
+    id: 'gold_nugget',
+    name: 'Raw Gold Nugget',
+    shortName: 'Gold Nugget',
+    category: ITEM_CATEGORY.VALUABLE,
+    icon: '🪨',
+    price: 30.0,
+    sellPrice: 24.0,
+    shopHidden: true,
+    description: 'Water-worn chunk of raw frontier gold. Worth serious money at any settlement counter.',
+    usable: false
+  },
+  motherlode_nugget: {
+    id: 'motherlode_nugget',
+    name: 'Quartz-Gold Motherlode',
+    shortName: 'Motherlode',
+    category: ITEM_CATEGORY.VALUABLE,
+    icon: '👑',
+    price: 72.0,
+    sellPrice: 58.0,
+    shopHidden: true,
+    description: 'Rare mountain headwater nugget veined with white quartz. A prospector’s dream.',
+    usable: false
+  }
+});
+
+export const SHOP_PROVISIONS_IDS = [
+  'trail_pack',
+  'hardtack',
+  'jerky',
+  'salted_pork',
+  'baked_beans',
+  'canteen_full',
+  'coffee_tin',
+  'whiskey',
+  'bandage',
+  'laudanum',
+  'camp_kit',
+  'gold_pan',
+  'sluice_shovel'
+];
+
+export const SHOP_GUNSMITH_IDS = [
+  'leather_holster',
+  'rifle_sling',
+  'saddle_scabbard',
+  'revolver_colt',
+  'carbine_rifle',
+  'coach_shotgun',
+  'ammo_revolver',
+  'ammo_rifle',
+  'ammo_shotgun'
+];
+
+export const GOLD_ITEM_IDS = [
+  'gold_flake',
+  'gold_dust',
+  'gold_nugget',
+  'motherlode_nugget'
+];
+
+export function formatMoney(amount) {
+  const n = Number(amount) || 0;
+  return `$${n.toFixed(2)}`;
+}
+
+const ITEM_SIZES = Object.freeze({
+  hardtack: 0.35,
+  jerky: 0.35,
+  coffee_beans: 0.4,
+  bandage: 0.3,
+  ammo_revolver: 0.06,
+  ammo_rifle: 0.06,
+  ammo_shotgun: 0.08,
+  raw_pork: 0.85,
+  cooked_pork: 0.8,
+  tonic: 0.9,
+  whiskey: 1.2,
+  canteen_full: 2.2,
+  canteen_empty: 2.2,
+  gold_pan: 2.5,
+  camp_kit: 3.0,
+  sluice_shovel: 3.5,
+  trench_shovel: 3.5,
+  gold_flake: 0.2,
+  gold_dust: 0.45,
+  gold_nugget: 1.4,
+  motherlode_nugget: 3.2
+});
+
+export function getItemSize(itemId) {
+  if (ITEM_CATALOG[itemId]?.size !== undefined) return ITEM_CATALOG[itemId].size;
+  return ITEM_SIZES[itemId] ?? 1.0;
+}
+
+export function getItemDef(itemId) {
+  return ITEM_CATALOG[itemId] || null;
+}

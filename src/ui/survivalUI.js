@@ -1,0 +1,992 @@
+// Survival HUD, Satchel/Inventory Modal (I), Campfire Cooking/Resting Modal,
+// Interactive Gold Panning Minigame, Frontier Toasts, Wound Vignette & Permadeath Epitaph Screen.
+
+import { describeCharacterAppearance, sanitizeCharacterTraits } from '../character/characterSchema.js';
+import { computeOutfitInsulation } from '../survival/survivalState.js';
+import { GOLD_ITEM_IDS, formatMoney, getItemDef } from '../survival/itemCatalog.js';
+
+function el(tag, className = '', text = '') {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+const HOTBAR_SLOTS = [
+  { key: '4', label: 'Food',     candidates: ['cooked_pork', 'baked_beans', 'jerky', 'hardtack', 'salted_pork'], fallbackIcon: '🍞' },
+  { key: '5', label: 'Drink',    candidates: ['campfire_coffee', 'canteen_full', 'whiskey'], fallbackIcon: '💧' },
+  { key: '6', label: 'Medical',  candidates: ['bandage', 'laudanum'], fallbackIcon: '🩹' },
+  { key: '7', label: 'Camp Kit', candidates: ['camp_kit'], fallbackIcon: '🔥' },
+  { key: '8', label: 'Gold Pan', candidates: ['gold_pan'], fallbackIcon: '🪙', infoOnly: true }
+];
+
+export function createSurvivalUI({
+  survivalState,
+  controller,
+  characterRig,
+  lighting,
+  npcSim,
+  campfireSystem,
+  goldPanning,
+  audio = null
+}) {
+  // HUD elements
+  const hudVitals = document.getElementById('hud-survival');
+  const barHp = document.getElementById('sv-bar-hp');
+  const barHunger = document.getElementById('sv-bar-hunger');
+  const barThirst = document.getElementById('sv-bar-thirst');
+  const barStamina = document.getElementById('sv-bar-stamina');
+  const valHp = document.getElementById('sv-val-hp');
+  const valCash = document.getElementById('sv-val-cash');
+  const badgeTemp = document.getElementById('sv-badge-temp');
+  const badgeBleed = document.getElementById('sv-badge-bleed');
+  const badgeFire = document.getElementById('sv-badge-fire');
+  const hotbarEl = document.getElementById('hud-hotbar');
+  const vignetteEl = document.getElementById('wound-vignette');
+  const toastHost = document.getElementById('frontier-toasts');
+
+  // Modals
+  const satchelModal = document.getElementById('satchel-modal');
+  const campfireModal = document.getElementById('campfire-modal');
+  const panningPanel = document.getElementById('panning-minigame');
+  const deathOverlay = document.getElementById('permadeath-overlay');
+
+  let satchelOpen = false;
+  let campfireOpen = false;
+
+  // Gold panning minigame state
+  let panState = null;
+
+  // =========================================================================
+  // 1. Toast Notifications
+  // =========================================================================
+
+  function showToast(message, tone = 'info') {
+    if (!toastHost) return;
+    const item = el('div', `frontier-toast toast-${tone}`, message);
+    toastHost.appendChild(item);
+    requestAnimationFrame(() => item.classList.add('visible'));
+    setTimeout(() => {
+      item.classList.remove('visible');
+      setTimeout(() => item.remove(), 260);
+    }, 3600);
+  }
+
+  survivalState.onToast = showToast;
+
+  // =========================================================================
+  // 2. Quick-Use Hotbar ([1]-[5] when NOT in Dev Mode)
+  // =========================================================================
+
+  const hotbarSlotEls = [];
+  if (hotbarEl) {
+    hotbarEl.innerHTML = '';
+    for (let i = 0; i < HOTBAR_SLOTS.length; i++) {
+      const slot = HOTBAR_SLOTS[i];
+      const btn = el('button', 'hotbar-slot');
+      btn.type = 'button';
+      const kbd = el('span', 'hotbar-key', slot.key);
+      const ico = el('span', 'hotbar-icon', slot.fallbackIcon);
+      const qty = el('span', 'hotbar-qty', '0');
+      const lbl = el('span', 'hotbar-lbl', slot.label);
+      btn.append(kbd, ico, qty, lbl);
+      btn.addEventListener('click', () => triggerHotbarSlot(i));
+      hotbarEl.appendChild(btn);
+      hotbarSlotEls.push({ btn, ico, qty, lbl, slot });
+    }
+  }
+
+  function resolveHotbarItem(slot) {
+    for (const id of slot.candidates) {
+      if (survivalState.hasItem(id, 1)) return id;
+    }
+    return null;
+  }
+
+  function useInventoryItem(itemId) {
+    const res = survivalState.useItem(itemId, {
+      onPitchCampfire: () => campfireSystem.pitchCampfireInFront(controller)
+    });
+    if (!res.ok) {
+      showToast(res.reason || 'Cannot use that right now.', 'danger');
+      return false;
+    }
+    if (res.sound) audio?.foley?.playConsumeSound?.(res.sound);
+    if (res.item) {
+      showToast(`Used ${res.item.name}`, 'good');
+    }
+    refreshHotbar();
+    if (satchelOpen) renderSatchel();
+    return true;
+  }
+
+  function triggerHotbarSlot(index) {
+    if (survivalState.isDead || controller.isInPortraitMode()) return;
+    const slot = HOTBAR_SLOTS[index];
+    if (!slot) return;
+    const itemId = resolveHotbarItem(slot);
+    if (slot.infoOnly) {
+      if (!itemId) {
+        showToast('Buy an Iron Gold Pan ($8) at any General Store counter to pan rivers!', 'info');
+      } else {
+        const spot = goldPanning.queryPanningSpot(controller.position);
+        if (spot) startPanning(spot);
+        else showToast('Walk to a river bank or ◈ Gold Claim on the Map (M) and press E to pan!', 'info');
+      }
+      return;
+    }
+    if (!itemId) {
+      if (index === 1) {
+        const waterSrc = goldPanning.queryFreshWaterSource(controller.position);
+        if (waterSrc && survivalState.refillCanteen(waterSrc.name)) {
+          audio?.foley?.playConsumeSound?.('drink');
+          refreshHotbar();
+          return;
+        }
+      }
+      showToast(`No ${slot.label.toLowerCase()} in satchel — visit an Outfitter or General Store.`, 'info');
+      return;
+    }
+    useInventoryItem(itemId);
+  }
+
+  function refreshHotbar() {
+    for (let i = 0; i < hotbarSlotEls.length; i++) {
+      const entry = hotbarSlotEls[i];
+      const itemId = resolveHotbarItem(entry.slot);
+      if (itemId) {
+        const def = getItemDef(itemId);
+        const count = survivalState.getItemCount(itemId);
+        entry.ico.textContent = def.icon;
+        entry.qty.textContent = def.unique ? '✓' : String(count);
+        entry.lbl.textContent = def.shortName || entry.slot.label;
+        entry.btn.classList.remove('empty');
+      } else {
+        entry.ico.textContent = entry.slot.fallbackIcon;
+        entry.qty.textContent = '0';
+        entry.lbl.textContent = entry.slot.label;
+        entry.btn.classList.add('empty');
+      }
+    }
+  }
+
+  // =========================================================================
+  // 3. Satchel / Inventory Modal (Press I)
+  // =========================================================================
+
+  function isNearHorse() {
+    if (controller.isMounted) return true;
+    if (!controller.horsePosition) return false;
+    return Math.hypot(
+      controller.position.x - controller.horsePosition.x,
+      controller.position.z - controller.horsePosition.z
+    ) <= 6.0;
+  }
+
+  function renderSatchel() {
+    if (!satchelModal || !satchelOpen) return;
+    satchelModal.innerHTML = '';
+
+    const nearHorse = isNearHorse();
+    const dlg = el('div', 'frontier-dialog');
+    const head = el('div', 'frontier-dialog-head');
+    const tWrap = el('div');
+    const t = sanitizeCharacterTraits(characterRig.traits);
+    tWrap.append(
+      el('h2', '', `${t.name}'s Packs & Carry Rig`),
+      el('div', 'frontier-dialog-sub', `Day ${Math.floor(survivalState.daysSurvived)} · ${(survivalState.distanceTraveled / 1000).toFixed(2)} km traveled · Cash: ${formatMoney(survivalState.cash)}`)
+    );
+    const closeBtn = el('button', 'topo-btn', 'Close (I / Esc)');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => closeSatchel());
+    head.append(tWrap, closeBtn);
+
+    const body = el('div', 'frontier-dialog-body');
+
+    // Condition & Insulation Summary
+    const tempInfo = survivalState.getTemperatureStatus();
+    const insul = computeOutfitInsulation(t.outfit);
+    const goldVal = survivalState.getTotalGoldValue();
+    const statStrip = el('div', 'satchel-status-strip');
+    statStrip.innerHTML =
+      `<span><strong>HP:</strong> ${Math.round(survivalState.health)}/100</span>` +
+      `<span><strong>Hunger:</strong> ${Math.round(survivalState.hunger)}%</span>` +
+      `<span><strong>Thirst:</strong> ${Math.round(survivalState.thirst)}%</span>` +
+      `<span><strong>Temp:</strong> <em style="color:${tempInfo.color}">${tempInfo.label}</em> (Warmth ${insul})</span>` +
+      `<span><strong>Panned Gold:</strong> ${formatMoney(goldVal)}</span>`;
+    body.appendChild(statStrip);
+
+    // Physical Carry Gear & Firearm Locations Strip (with customizable Right/Left/Dual Hip Holster!)
+    const fmtGun = (id) => (id ? (getItemDef(id)?.shortName || id) : 'Empty');
+    const handLabel = survivalState.isDualWielding()
+      ? 'Dual Revolvers'
+      : fmtGun(survivalState.handWeapon);
+    let holsterLabel = '<em>None ($8)</em>';
+    if (survivalState.holsterCount >= 2) {
+      holsterLabel = `R: ${fmtGun(survivalState.holsterWeapon)} · L: ${fmtGun(survivalState.leftHolsterWeapon)}`;
+    } else if (survivalState.holsterCount === 1) {
+      const sideTag = survivalState.holsterSide === 'left' ? 'Left Hip' : 'Right Hip';
+      const stowed = survivalState.holsterSide === 'left' ? survivalState.leftHolsterWeapon : survivalState.holsterWeapon;
+      holsterLabel = `${sideTag}: ${fmtGun(stowed)}`;
+    }
+    const rigStrip = el('div', 'satchel-status-strip');
+    rigStrip.innerHTML =
+      `<span><strong>Hands:</strong> ${handLabel}</span>` +
+      `<span><strong>Holster:</strong> ${holsterLabel}</span>` +
+      `<span><strong>Back Sling:</strong> ${survivalState.hasSling ? fmtGun(survivalState.slingWeapon) : '<em>None ($6)</em>'}</span>` +
+      `<span><strong>Horse Scabbard:</strong> ${survivalState.hasScabbard ? fmtGun(survivalState.scabbardWeapon) : '<em>None ($12)</em>'}</span>`;
+    if (survivalState.holsterCount === 1) {
+      const flipBtn = el('button', 'frontier-buy-btn', `Switch to ${survivalState.holsterSide === 'left' ? 'Right' : 'Left'} Hip`);
+      flipBtn.type = 'button';
+      flipBtn.style.marginLeft = 'auto';
+      flipBtn.addEventListener('click', () => {
+        const next = survivalState.holsterSide === 'left' ? 'right' : 'left';
+        survivalState.setHolsterSide(next);
+        showToast(`Moved Leather Holster to your ${next === 'left' ? 'Left' : 'Right'} Hip.`, 'info');
+        renderSatchel();
+      });
+      rigStrip.appendChild(flipBtn);
+    }
+    body.appendChild(rigStrip);
+
+    // --- Section 1: On Your Person (Pockets + Worn Trail Pack) ---
+    const pHeader = el('div', 'frontier-assayer-banner');
+    const pLeft = el('div');
+    pLeft.append(
+      el('div', 'frontier-assayer-title', survivalState.playerPacks > 0
+        ? `🎒 Worn Trail Pack + Pockets (${survivalState.getPlayerUsedSlots().toFixed(1)} / ${survivalState.getPlayerSlotCapacity().toFixed(0)} load)`
+        : `Coat & Trouser Pockets (${survivalState.getPlayerUsedSlots().toFixed(1)} / ${survivalState.getPlayerSlotCapacity().toFixed(0)} load)`),
+      el('div', 'frontier-assayer-sub', survivalState.playerPacks > 0
+        ? 'Your physical Trail Pack is strapped to your back. You can move this same pack onto your horse.'
+        : 'No Trail Pack worn! Buy a Canvas Trail Pack ($10) at any General Store — or wear one from your horse.')
+    );
+    const pActions = el('div', 'frontier-dialog-actions');
+    if (survivalState.playerPacks > 0) {
+      const toHorsePackBtn = el('button', 'frontier-buy-btn', nearHorse ? 'Strap Pack onto Horse →' : 'Walk to Horse to Move Pack');
+      toHorsePackBtn.type = 'button';
+      toHorsePackBtn.disabled = !nearHorse || survivalState.horsePacks >= 2;
+      toHorsePackBtn.addEventListener('click', () => {
+        const res = survivalState.movePackToHorse();
+        if (res.ok) {
+          showToast('Strapped your Trail Pack onto your horse’s saddle!', 'good');
+          renderSatchel();
+        } else {
+          showToast(res.reason, 'danger');
+        }
+      });
+      pActions.appendChild(toHorsePackBtn);
+    }
+    pHeader.append(pLeft, pActions);
+    body.appendChild(pHeader);
+
+    const grid = el('div', 'frontier-item-grid');
+    let countShown = 0;
+    for (const [id, qty] of survivalState.inventory.entries()) {
+      if (qty <= 0) continue;
+      const def = getItemDef(id);
+      if (!def) continue;
+      countShown++;
+      const isGold = GOLD_ITEM_IDS.includes(id);
+
+      const card = el('div', `frontier-item-card${isGold ? ' gold-card' : ''}`);
+      const top = el('div', 'frontier-item-top');
+      top.append(
+        el('div', 'frontier-item-name', `${def.icon} ${def.name}`),
+        el('div', 'frontier-item-price', def.unique ? 'Owned' : `×${qty}`)
+      );
+      const desc = el('div', 'frontier-item-desc', def.description);
+      const foot = el('div', 'frontier-item-foot');
+      foot.appendChild(el('span', 'frontier-item-owned', isGold ? `Assayer: ${formatMoney(def.sellPrice * qty)}` : `${def.category}`));
+
+      const btnWrap = el('div', 'frontier-dialog-actions');
+      if (def.usable) {
+        const useBtn = el('button', 'frontier-buy-btn', def.action === 'pitch_campfire' ? 'Pitch Fire' : 'Use');
+        useBtn.type = 'button';
+        useBtn.addEventListener('click', () => {
+          const ok = useInventoryItem(id);
+          if (ok && def.action === 'pitch_campfire') closeSatchel();
+        });
+        btnWrap.appendChild(useBtn);
+      }
+      if (nearHorse && survivalState.horsePacks > 0) {
+        const moveBtn = el('button', 'frontier-buy-btn', '→ Horse');
+        moveBtn.type = 'button';
+        moveBtn.addEventListener('click', () => {
+          const res = survivalState.transferItemToHorse(id, def.category === 'ammo' ? qty : 1);
+          if (res.ok) renderSatchel();
+          else showToast(res.reason, 'danger');
+        });
+        btnWrap.appendChild(moveBtn);
+      }
+      foot.appendChild(btnWrap);
+
+      card.append(top, desc, foot);
+      grid.appendChild(card);
+    }
+
+    if (countShown === 0) {
+      body.appendChild(el('div', 'frontier-tip-box', 'Your pockets & pack are empty. Visit the General Store counter in Port Merrick to buy a Trail Pack ($10), provisions, a Gold Pan, or a Holster & Firearm!'));
+    } else {
+      body.appendChild(grid);
+    }
+
+    // --- Section 2: Horse Saddle Trail Packs (0..2 Packs) ---
+    const hHeader = el('div', 'frontier-assayer-banner');
+    const hLeft = el('div');
+    hLeft.append(
+      el('div', 'frontier-assayer-title', `🐎 Horse Saddle Packs: ${survivalState.horsePacks}/2 (${survivalState.getHorseUsedSlots()} / ${survivalState.getHorseSlotCapacity()} slots)`),
+      el('div', 'frontier-assayer-sub', nearHorse
+        ? (survivalState.horsePacks > 0
+          ? 'Standing beside your horse — transfer supplies freely or lift a pack onto your back.'
+          : 'No Trail Packs strapped to your horse yet. Buy an extra Trail Pack ($10) or move your worn pack onto the saddle.')
+        : 'Walk beside or mount your horse (or press G to whistle) to access horse saddle packs & scabbard.')
+    );
+    const hActions = el('div', 'frontier-dialog-actions');
+    if (survivalState.horsePacks > 0 && survivalState.playerPacks < 1) {
+      const wearBtn = el('button', 'frontier-buy-btn primary', nearHorse ? '← Wear Pack on Back' : 'Walk to Horse');
+      wearBtn.type = 'button';
+      wearBtn.disabled = !nearHorse;
+      wearBtn.addEventListener('click', () => {
+        const res = survivalState.wearPackFromHorse();
+        if (res.ok) {
+          showToast('Lifted a Trail Pack off your horse onto your back!', 'good');
+          renderSatchel();
+        } else {
+          showToast(res.reason, 'danger');
+        }
+      });
+      hActions.appendChild(wearBtn);
+    }
+    hHeader.append(hLeft, hActions);
+    body.appendChild(hHeader);
+
+    if (survivalState.horsePacks > 0) {
+      const hGrid = el('div', 'frontier-item-grid');
+      let hShown = 0;
+      for (const [id, qty] of survivalState.horseInventory.entries()) {
+        if (qty <= 0) continue;
+        const def = getItemDef(id);
+        if (!def) continue;
+        hShown++;
+        const card = el('div', `frontier-item-card${GOLD_ITEM_IDS.includes(id) ? ' gold-card' : ''}`);
+        const top = el('div', 'frontier-item-top');
+        top.append(
+          el('div', 'frontier-item-name', `${def.icon} ${def.name}`),
+          el('div', 'frontier-item-price', `×${qty}`)
+        );
+        const foot = el('div', 'frontier-item-foot');
+        foot.appendChild(el('span', 'frontier-item-owned', 'In Horse Saddle Pack'));
+        const takeBtn = el('button', 'frontier-buy-btn', nearHorse ? '← Take' : 'Too Far');
+        takeBtn.type = 'button';
+        takeBtn.disabled = !nearHorse;
+        takeBtn.addEventListener('click', () => {
+          const res = survivalState.transferItemFromHorse(id, def.category === 'ammo' ? qty : 1);
+          if (res.ok) {
+            refreshHotbar();
+            renderSatchel();
+          } else {
+            showToast(res.reason, 'danger');
+          }
+        });
+        foot.appendChild(takeBtn);
+        card.append(top, foot);
+        hGrid.appendChild(card);
+      }
+      if (hShown > 0) {
+        body.appendChild(hGrid);
+      }
+    }
+
+    // 3. Nearby Owned / Rented Wagon Cargo Section (when parked near or riding your wagon!)
+    const nearWagon = survivalState.getNearbyAccessibleWagon?.();
+    if (nearWagon) {
+      const wCap = nearWagon.getCargoSlotCapacity();
+      const wUsed = nearWagon.getCargoUsedSlots();
+      const wMaxPacks = nearWagon.spec?.maxPacks || 4;
+      const wHeader = el('div', 'frontier-assayer-box');
+      wHeader.style.marginTop = '12px';
+      const wLeft = el('div');
+      const ownTag = nearWagon.isRented ? 'Rented' : 'Owned';
+      wLeft.append(
+        el('div', 'frontier-assayer-title', `🛞 ${nearWagon.spec?.name || 'Wagon'} (${ownTag} · ${nearWagon.cargoPacks}/${wMaxPacks} Packs · ${wUsed.toFixed(1)}/${wCap.toFixed(0)} load)`),
+        el('div', 'frontier-assayer-sub', 'Extra Trail Packs can be loaded into your wagon bed for bulk frontier hauls.')
+      );
+      const wActions = el('div', 'frontier-dialog-actions');
+      if (survivalState.playerPacks > 0 && nearWagon.cargoPacks < wMaxPacks) {
+        const loadBtn = el('button', 'frontier-buy-btn', 'Load Back Pack →');
+        loadBtn.type = 'button';
+        loadBtn.addEventListener('click', () => {
+          const res = survivalState.movePackToWagon(nearWagon, 'player');
+          if (res.ok) { showToast('Loaded Trail Pack into wagon!', 'good'); renderSatchel(); }
+          else showToast(res.reason, 'danger');
+        });
+        wActions.appendChild(loadBtn);
+      }
+      if (survivalState.horsePacks > 0 && nearWagon.cargoPacks < wMaxPacks) {
+        const loadHBtn = el('button', 'frontier-buy-btn', 'Load Horse Pack →');
+        loadHBtn.type = 'button';
+        loadHBtn.addEventListener('click', () => {
+          const res = survivalState.movePackToWagon(nearWagon, 'horse');
+          if (res.ok) { showToast('Moved horse pack into wagon!', 'good'); renderSatchel(); }
+          else showToast(res.reason, 'danger');
+        });
+        wActions.appendChild(loadHBtn);
+      }
+      if (nearWagon.cargoPacks > 0 && survivalState.playerPacks < 1) {
+        const takePBtn = el('button', 'frontier-buy-btn', '← Wear Pack');
+        takePBtn.type = 'button';
+        takePBtn.addEventListener('click', () => {
+          const res = survivalState.takePackFromWagon(nearWagon, 'player');
+          if (res.ok) { showToast('Took Trail Pack from wagon onto your back!', 'good'); renderSatchel(); }
+          else showToast(res.reason, 'danger');
+        });
+        wActions.appendChild(takePBtn);
+      }
+      wHeader.append(wLeft, wActions);
+      body.appendChild(wHeader);
+
+      // Quick "Stow to Wagon" strip for on-person items if wagon has space
+      if (nearWagon.cargoPacks > 0 && survivalState.inventory.size > 0) {
+        const stowRow = el('div', 'frontier-dialog-actions');
+        stowRow.style.marginTop = '6px';
+        stowRow.style.flexWrap = 'wrap';
+        for (const [id, qty] of survivalState.inventory.entries()) {
+          if (qty <= 0) continue;
+          const def = getItemDef(id);
+          if (!def) continue;
+          const btn = el('button', 'frontier-buy-btn', `Stow ${def.icon} ${def.shortName} →`);
+          btn.type = 'button';
+          btn.addEventListener('click', () => {
+            const res = survivalState.transferItemToWagon(nearWagon, id, def.category === 'ammo' ? qty : 1);
+            if (res.ok) { refreshHotbar(); renderSatchel(); }
+            else showToast(res.reason, 'danger');
+          });
+          stowRow.appendChild(btn);
+        }
+        body.appendChild(stowRow);
+      }
+
+      if (nearWagon.cargoPacks > 0 && nearWagon.cargoInventory.size > 0) {
+        const wGrid = el('div', 'frontier-item-grid');
+        for (const [id, qty] of nearWagon.cargoInventory.entries()) {
+          if (qty <= 0) continue;
+          const def = getItemDef(id);
+          if (!def) continue;
+          const card = el('div', `frontier-item-card${GOLD_ITEM_IDS.includes(id) ? ' gold-card' : ''}`);
+          const top = el('div', 'frontier-item-top');
+          top.append(el('div', 'frontier-item-name', `${def.icon} ${def.name}`), el('div', 'frontier-item-price', `×${qty}`));
+          const foot = el('div', 'frontier-item-foot');
+          foot.appendChild(el('span', 'frontier-item-owned', 'In Wagon Cargo'));
+          const takeBtn = el('button', 'frontier-buy-btn', '← Take');
+          takeBtn.type = 'button';
+          takeBtn.addEventListener('click', () => {
+            const res = survivalState.transferItemFromWagon(nearWagon, id, def.category === 'ammo' ? qty : 1);
+            if (res.ok) { refreshHotbar(); renderSatchel(); }
+            else showToast(res.reason, 'danger');
+          });
+          foot.appendChild(takeBtn);
+          card.append(top, foot);
+          wGrid.appendChild(card);
+        }
+        body.appendChild(wGrid);
+      }
+    }
+
+    const foot = el('div', 'frontier-dialog-foot', 'Firearms [1] Holster · [2] Back · [3] Scabbard · [X] Stow | Hotbar [4]-[8]: Food · Drink · Medical · Camp Kit · Gold Pan');
+    dlg.append(head, body, foot);
+    satchelModal.appendChild(dlg);
+  }
+
+  function openSatchel() {
+    if (satchelOpen || survivalState.isDead || controller.isInPortraitMode()) return;
+    closeCampfire({ relock: false });
+    satchelOpen = true;
+    if (document.pointerLockElement) document.exitPointerLock?.();
+    controller.keys?.clear();
+    satchelModal.classList.add('visible');
+    satchelModal.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('modal-active');
+    renderSatchel();
+  }
+
+  function closeSatchel({ relock = true } = {}) {
+    if (!satchelOpen) return;
+    satchelOpen = false;
+    satchelModal.classList.remove('visible');
+    satchelModal.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('modal-active');
+    if (relock && !controller.isInPortraitMode() && !survivalState.isDead) {
+      controller.requestPointerLock();
+    }
+  }
+
+  if (satchelModal) {
+    satchelModal.addEventListener('click', (e) => {
+      if (e.target === satchelModal) closeSatchel();
+    });
+  }
+
+  // =========================================================================
+  // 4. Campfire Cooking & Resting Modal (Press E near any campfire)
+  // =========================================================================
+
+  function renderCampfire() {
+    if (!campfireModal || !campfireOpen) return;
+    campfireModal.innerHTML = '';
+
+    const dlg = el('div', 'frontier-dialog compact');
+    const head = el('div', 'frontier-dialog-head');
+    const tWrap = el('div');
+    const { clock, phase } = lighting.getTimeLabel();
+    tWrap.append(
+      el('h2', '', '🔥 Frontier Campfire'),
+      el('div', 'frontier-dialog-sub', `Warmth & Shelter · ${clock} (${phase}) · Health ${Math.round(survivalState.health)}/100`)
+    );
+    const closeBtn = el('button', 'topo-btn', 'Leave Fire (Esc)');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => closeCampfire());
+    head.append(tWrap, closeBtn);
+
+    const body = el('div', 'frontier-dialog-body');
+
+    const cookGrid = el('div', 'frontier-item-grid');
+
+    // Cook Raw Salted Pork
+    const rawPork = survivalState.getItemCount('salted_pork');
+    const porkCard = el('div', 'frontier-item-card');
+    porkCard.append(
+      el('div', 'frontier-item-name', '🍖 Fry Salted Pork'),
+      el('div', 'frontier-item-desc', 'Turn Raw Salted Pork into Skillet-Fried Pork (+58 Hunger, +14 Health, +15 Warmth).')
+    );
+    const porkFoot = el('div', 'frontier-item-foot');
+    porkFoot.appendChild(el('span', 'frontier-item-owned', `Raw Pork: ${rawPork}`));
+    const porkBtn = el('button', 'frontier-buy-btn', rawPork > 0 ? 'Cook 1 Pork' : 'Need Raw Pork');
+    porkBtn.type = 'button';
+    porkBtn.disabled = rawPork <= 0;
+    porkBtn.addEventListener('click', () => {
+      if (survivalState.removeItem('salted_pork', 1)) {
+        survivalState.addItem('cooked_pork', 1);
+        audio?.foley?.playConsumeSound?.('campfire');
+        showToast('Cooked Skillet-Fried Pork!', 'warm');
+        refreshHotbar();
+        renderCampfire();
+      }
+    });
+    porkFoot.appendChild(porkBtn);
+    porkCard.appendChild(porkFoot);
+    cookGrid.appendChild(porkCard);
+
+    // Brew Campfire Coffee
+    const coffeeBeans = survivalState.getItemCount('coffee_tin');
+    const coffeeCard = el('div', 'frontier-item-card');
+    coffeeCard.append(
+      el('div', 'frontier-item-name', '☕ Brew Hot Tin Coffee'),
+      el('div', 'frontier-item-desc', 'Steep Roasted Coffee Grounds into Hot Tin Coffee (+34 Thirst, +32 Warmth, +30 Stamina).')
+    );
+    const coffeeFoot = el('div', 'frontier-item-foot');
+    coffeeFoot.appendChild(el('span', 'frontier-item-owned', `Coffee Grounds: ${coffeeBeans}`));
+    const coffeeBtn = el('button', 'frontier-buy-btn', coffeeBeans > 0 ? 'Brew 1 Mug' : 'Need Coffee Grounds');
+    coffeeBtn.type = 'button';
+    coffeeBtn.disabled = coffeeBeans <= 0;
+    coffeeBtn.addEventListener('click', () => {
+      if (survivalState.removeItem('coffee_tin', 1)) {
+        survivalState.addItem('campfire_coffee', 1);
+        audio?.foley?.playConsumeSound?.('campfire');
+        showToast('Brewed steaming Hot Tin Coffee!', 'warm');
+        refreshHotbar();
+        renderCampfire();
+      }
+    });
+    coffeeFoot.appendChild(coffeeBtn);
+    coffeeCard.appendChild(coffeeFoot);
+    cookGrid.appendChild(coffeeCard);
+
+    // Rest 2 Hours
+    const rest2Card = el('div', 'frontier-item-card');
+    rest2Card.append(
+      el('div', 'frontier-item-name', '🌙 Rest by the Fire (2 hrs)'),
+      el('div', 'frontier-item-desc', 'Warms your body, restores full Stamina, and heals +20 Health (if fed & not bleeding).')
+    );
+    const rest2Foot = el('div', 'frontier-item-foot');
+    rest2Foot.appendChild(el('span', 'frontier-item-owned', survivalState.bleeding > 0 ? 'Stop bleeding first to heal' : 'Safe warmth'));
+    const rest2Btn = el('button', 'frontier-buy-btn primary', 'Rest 2 Hours');
+    rest2Btn.type = 'button';
+    rest2Btn.addEventListener('click', () => {
+      survivalState.restAtCampfire({ hours: 2.0, lighting, npcSim });
+      audio?.foley?.playConsumeSound?.('campfire');
+      showToast('Rested 2 hours by the warm fire.', 'warm');
+      renderCampfire();
+    });
+    rest2Foot.appendChild(rest2Btn);
+    rest2Card.appendChild(rest2Foot);
+    cookGrid.appendChild(rest2Card);
+
+    // Rest Until Dawn (06:15)
+    const hoursToDawn = ((6.25 - lighting.timeHours) + 24) % 24 || 6.0;
+    const clampedDawn = Math.min(10, Math.max(1.5, hoursToDawn));
+    const dawnCard = el('div', 'frontier-item-card');
+    dawnCard.append(
+      el('div', 'frontier-item-name', `🌅 Sleep Until Morning (${clampedDawn.toFixed(1)} hrs)`),
+      el('div', 'frontier-item-desc', 'Pass the cold night beside the embers and wake at first light with restored strength.')
+    );
+    const dawnFoot = el('div', 'frontier-item-foot');
+    dawnFoot.appendChild(el('span', 'frontier-item-owned', 'Advances world clock & NPC routes'));
+    const dawnBtn = el('button', 'frontier-buy-btn primary', 'Sleep Until Dawn');
+    dawnBtn.type = 'button';
+    dawnBtn.addEventListener('click', () => {
+      survivalState.restAtCampfire({ hours: clampedDawn, lighting, npcSim });
+      audio?.foley?.playConsumeSound?.('campfire');
+      showToast('Woke refreshed at dawn.', 'warm');
+      closeCampfire();
+    });
+    dawnFoot.appendChild(dawnBtn);
+    dawnCard.appendChild(dawnFoot);
+    cookGrid.appendChild(dawnCard);
+
+    body.appendChild(cookGrid);
+    const foot = el('div', 'frontier-dialog-foot', 'Standing near any campfire also passively warms you against freezing mountain nights.');
+    dlg.append(head, body, foot);
+    campfireModal.appendChild(dlg);
+  }
+
+  function openCampfire() {
+    if (campfireOpen || survivalState.isDead || controller.isInPortraitMode()) return;
+    closeSatchel({ relock: false });
+    campfireOpen = true;
+    if (document.pointerLockElement) document.exitPointerLock?.();
+    controller.keys?.clear();
+    campfireModal.classList.add('visible');
+    campfireModal.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('modal-active');
+    renderCampfire();
+  }
+
+  function closeCampfire({ relock = true } = {}) {
+    if (!campfireOpen) return;
+    campfireOpen = false;
+    campfireModal.classList.remove('visible');
+    campfireModal.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('modal-active');
+    if (relock && !controller.isInPortraitMode() && !survivalState.isDead) {
+      controller.requestPointerLock();
+    }
+  }
+
+  if (campfireModal) {
+    campfireModal.addEventListener('click', (e) => {
+      if (e.target === campfireModal) closeCampfire();
+    });
+  }
+
+  // =========================================================================
+  // 5. Interactive Gold Panning Minigame (Swirl & Sift Bar)
+  // =========================================================================
+
+  let panTitleEl = null;
+  let panSubEl = null;
+  let panMarkerEl = null;
+  let panZoneEl = null;
+  let panDotsEl = null;
+
+  if (panningPanel) {
+    panningPanel.innerHTML = '';
+    panTitleEl = el('div', 'pan-title', 'Panning for Gold');
+    panSubEl = el('div', 'pan-sub', 'Press [Space] or [Click] when the pan hits the Gold Rim!');
+    const track = el('div', 'pan-track');
+    panZoneEl = el('div', 'pan-zone');
+    panMarkerEl = el('div', 'pan-marker');
+    track.append(panZoneEl, panMarkerEl);
+    panDotsEl = el('div', 'pan-dots');
+    const actions = el('div', 'pan-actions');
+    const siftBtn = el('button', 'frontier-buy-btn primary', 'Swirl & Sift (Space)');
+    siftBtn.type = 'button';
+    siftBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      handlePanSift();
+    });
+    const cancelBtn = el('button', 'topo-btn', 'Stop (Esc)');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      cancelPanning();
+    });
+    actions.append(siftBtn, cancelBtn);
+    panningPanel.append(panTitleEl, panSubEl, track, panDotsEl, actions);
+  }
+
+  function startPanning(spot) {
+    if (!spot || panState || survivalState.isDead) return;
+    if (!survivalState.hasItem('gold_pan')) {
+      showToast('You need an Iron Gold Pan ($8 at any General Store counter) to pan here!', 'info');
+      return;
+    }
+    const zoneWidth = 0.24;
+    const zoneStart = 0.38;
+    panState = {
+      spot,
+      pos: 0.08,
+      dir: 1,
+      speed: 1.08 + Math.min(0.45, spot.richness * 0.12),
+      zoneStart,
+      zoneWidth,
+      siftIndex: 0,
+      totalSifts: 3,
+      hits: 0,
+      results: []
+    };
+    if (panTitleEl) panTitleEl.textContent = `🪙 Panning — ${spot.name} (${spot.tierLabel})`;
+    if (panSubEl) {
+      const shovelNote = survivalState.hasItem('sluice_shovel') ? ' · Trench Shovel Active (+65%)' : '';
+      panSubEl.textContent = `Press [Space] when the marker hits the Gold Rim (3 swirls)${shovelNote}`;
+    }
+    if (panZoneEl) {
+      panZoneEl.style.left = `${zoneStart * 100}%`;
+      panZoneEl.style.width = `${zoneWidth * 100}%`;
+    }
+    renderPanDots();
+    panningPanel?.classList.add('visible');
+    audio?.foley?.playGoldPanSplash?.(0);
+  }
+
+  function renderPanDots() {
+    if (!panDotsEl || !panState) return;
+    panDotsEl.innerHTML = '';
+    for (let i = 0; i < panState.totalSifts; i++) {
+      const res = panState.results[i];
+      const cls = res === 'hit' ? 'pan-dot hit' : res === 'miss' ? 'pan-dot miss' : 'pan-dot';
+      panDotsEl.appendChild(el('span', cls, res === 'hit' ? '★' : res === 'miss' ? '·' : String(i + 1)));
+    }
+  }
+
+  function handlePanSift() {
+    if (!panState) return;
+    const inZone = panState.pos >= panState.zoneStart && panState.pos <= panState.zoneStart + panState.zoneWidth;
+    if (inZone) {
+      panState.hits++;
+      panState.results.push('hit');
+      audio?.foley?.playGoldPanSplash?.(2);
+    } else {
+      panState.results.push('miss');
+      audio?.foley?.playGoldPanSplash?.(1);
+    }
+    panState.siftIndex++;
+    // Shift gold zone slightly for next swirl
+    panState.zoneStart = 0.2 + Math.random() * (0.6 - panState.zoneWidth);
+    panState.speed += 0.22;
+    if (panZoneEl) {
+      panZoneEl.style.left = `${panState.zoneStart * 100}%`;
+    }
+    renderPanDots();
+
+    if (panState.siftIndex >= panState.totalSifts) {
+      const finished = panState;
+      panState = null;
+      panningPanel?.classList.remove('visible');
+
+      const loot = goldPanning.resolvePanningYield(finished.spot, finished.hits);
+      if (loot.found.length > 0) {
+        const desc = loot.found
+          .map((f) => `${f.qty}× ${getItemDef(f.itemId)?.name || f.itemId}`)
+          .join(', ');
+        audio?.foley?.playCoinClink?.();
+        showToast(`Panned ${desc} (Est. ${formatMoney(loot.estValue)} at Assayer)!`, 'good');
+      } else {
+        showToast('Only river silt & black sand this pan — try another scoop!', 'info');
+      }
+      refreshHotbar();
+    }
+  }
+
+  function cancelPanning() {
+    if (!panState) return;
+    panState = null;
+    panningPanel?.classList.remove('visible');
+  }
+
+  // =========================================================================
+  // 6. Permadeath Epitaph Screen (No Mercy — Permanent Game Over)
+  // =========================================================================
+
+  function showPermadeathScreen(summary) {
+    closeSatchel({ relock: false });
+    closeCampfire({ relock: false });
+    cancelPanning();
+    if (document.pointerLockElement) document.exitPointerLock?.();
+    controller.keys?.clear();
+    document.body.classList.add('permadeath-active');
+
+    if (!deathOverlay) return;
+    const t = sanitizeCharacterTraits(characterRig.traits);
+    const witnessDesc = describeCharacterAppearance(t);
+
+    deathOverlay.innerHTML = '';
+    const card = el('div', 'permadeath-card');
+    card.append(
+      el('div', 'pd-eyebrow', 'PERMADEATH — NO MERCY'),
+      el('h1', 'pd-title', `${t.name} Has Perished`),
+      el('div', 'pd-cause', summary.causeOfDeath),
+      el('div', 'pd-desc', `Last known as: ${witnessDesc}`)
+    );
+
+    const stats = el('div', 'pd-stats-grid');
+    const rows = [
+      ['Days Survived', `${summary.daysSurvived.toFixed(1)} days`],
+      ['Frontier Traveled', `${summary.distanceKm.toFixed(2)} km`],
+      ['Gold Sold', formatMoney(summary.goldEarnedTotal)],
+      ['Pans Sifted', String(summary.goldPannedCount)],
+      ['Campfires Lit', String(summary.campfiresLit)],
+      ['Settlements Visited', String(summary.settlementsVisited.length)]
+    ];
+    for (const [k, v] of rows) {
+      const cell = el('div', 'pd-stat-cell');
+      cell.append(el('div', 'pd-stat-val', v), el('div', 'pd-stat-lbl', k));
+      stats.appendChild(cell);
+    }
+    card.appendChild(stats);
+
+    const restartBtn = el('button', 'cc-done-btn', 'Begin a New Frontier Life');
+    restartBtn.type = 'button';
+    restartBtn.addEventListener('click', () => window.location.reload());
+    card.appendChild(restartBtn);
+
+    deathOverlay.appendChild(card);
+    deathOverlay.classList.add('visible');
+    deathOverlay.setAttribute('aria-hidden', 'false');
+  }
+
+  survivalState.onDeath = showPermadeathScreen;
+
+  // =========================================================================
+  // 7. Global Keyboard Wiring (I for Satchel, Space/Esc for Panning, 1-5 Hotbar)
+  // =========================================================================
+
+  window.addEventListener('keydown', (e) => {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
+    if (survivalState.isDead) return;
+
+    if (panState) {
+      if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault();
+        handlePanSift();
+        return;
+      }
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        cancelPanning();
+        return;
+      }
+    }
+
+    if (e.code === 'Escape') {
+      if (satchelOpen) {
+        e.preventDefault();
+        closeSatchel();
+        return;
+      }
+      if (campfireOpen) {
+        e.preventDefault();
+        closeCampfire();
+        return;
+      }
+    }
+
+    if (controller.isInPortraitMode() || controller.isTransitioning()) return;
+
+    if (e.code === 'KeyI' && !e.repeat) {
+      if (campfireOpen) closeCampfire({ relock: false });
+      if (satchelOpen) closeSatchel();
+      else openSatchel();
+      return;
+    }
+
+    // Quick-Use Hotbar [4]-[8] when NOT in Dev Mode, NOT in NPC dialogue, and no modal is open
+    if (
+      !controller.devMode &&
+      !satchelOpen &&
+      !campfireOpen &&
+      !panState &&
+      !document.body.classList.contains('modal-active') &&
+      !document.body.classList.contains('npc-dialogue-active')
+    ) {
+      if (e.code === 'Digit4' && !e.repeat) triggerHotbarSlot(0);
+      else if (e.code === 'Digit5' && !e.repeat) triggerHotbarSlot(1);
+      else if (e.code === 'Digit6' && !e.repeat) triggerHotbarSlot(2);
+      else if (e.code === 'Digit7' && !e.repeat) triggerHotbarSlot(3);
+      else if (e.code === 'Digit8' && !e.repeat) triggerHotbarSlot(4);
+    }
+  });
+
+  // =========================================================================
+  // 8. Per-Frame HUD & Minigame Update
+  // =========================================================================
+
+  let _hudAccum = 0;
+  refreshHotbar();
+
+  function update(dt) {
+    // Update panning minigame needle
+    if (panState) {
+      panState.pos += panState.dir * panState.speed * dt;
+      if (panState.pos >= 0.98) {
+        panState.pos = 0.98;
+        panState.dir = -1;
+      } else if (panState.pos <= 0.02) {
+        panState.pos = 0.02;
+        panState.dir = 1;
+      }
+      if (panMarkerEl) {
+        panMarkerEl.style.left = `${panState.pos * 100}%`;
+      }
+    }
+
+    // Wound / low-health crimson edge vignette
+    if (vignetteEl) {
+      const lowHp = survivalState.health < 35 ? (35 - survivalState.health) / 35 : 0;
+      const bleedPulse = survivalState.bleeding > 0 ? 0.25 + 0.15 * Math.sin(performance.now() * 0.008) : 0;
+      const alpha = Math.min(0.82, Math.max(survivalState.damageFlash * 0.65, lowHp * 0.55 + bleedPulse));
+      vignetteEl.style.opacity = alpha.toFixed(3);
+    }
+
+    // Throttle DOM text updates to ~10 Hz
+    _hudAccum += dt;
+    if (_hudAccum < 0.1) return;
+    _hudAccum = 0;
+
+    if (hudVitals) {
+      if (barHp) barHp.style.width = `${Math.max(0, Math.min(100, survivalState.health)).toFixed(1)}%`;
+      if (barHunger) barHunger.style.width = `${Math.max(0, Math.min(100, survivalState.hunger)).toFixed(1)}%`;
+      if (barThirst) barThirst.style.width = `${Math.max(0, Math.min(100, survivalState.thirst)).toFixed(1)}%`;
+      if (barStamina) barStamina.style.width = `${Math.max(0, Math.min(100, survivalState.stamina)).toFixed(1)}%`;
+      if (valHp) valHp.textContent = String(Math.round(survivalState.health));
+      if (valCash) valCash.textContent = formatMoney(survivalState.cash);
+
+      if (badgeTemp) {
+        const ti = survivalState.getTemperatureStatus();
+        badgeTemp.textContent = ti.label;
+        badgeTemp.style.color = ti.color;
+        badgeTemp.classList.toggle('danger', ti.dangerous);
+      }
+      if (badgeBleed) {
+        badgeBleed.style.display = survivalState.bleeding > 0 ? 'inline-flex' : 'none';
+      }
+      if (badgeFire) {
+        badgeFire.style.display = survivalState.nearCampfire ? 'inline-flex' : 'none';
+      }
+    }
+
+    refreshHotbar();
+  }
+
+  return {
+    openSatchel,
+    closeSatchel,
+    openCampfire,
+    closeCampfire,
+    startPanning,
+    cancelPanning,
+    showToast,
+    isAnyModalOpen: () => satchelOpen || campfireOpen || Boolean(panState),
+    isPanning: () => Boolean(panState),
+    update
+  };
+}

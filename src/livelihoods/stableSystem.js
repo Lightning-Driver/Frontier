@@ -1,0 +1,622 @@
+// Finite Living Frontier Livery & Stable Economy
+// - Every settlement owns a real, finite stock of horses (breed + randomized speed/stamina) and wagons.
+// - When bought or rented, stock shrinks to 0 (no magical infinite spawns!).
+// - Hydrates 3D corral horses & yard wagons ONLY for the settlement within 135m of the player (steady 60 FPS!).
+// - Runs off-screen stable-to-stable trade & NPC surplus purchases so the frontier economy lives on its own.
+
+import * as THREE from 'three';
+import {
+  HORSE_BUILD_PRESETS,
+  HORSE_COAT_COLORS,
+  HORSE_FACE_MARKINGS,
+  HORSE_LEG_MARKINGS,
+  HORSE_MANE_COLORS,
+  HORSE_MANE_STYLES,
+  HORSE_PATTERNS,
+  HORSE_PATTERN_COLORS,
+  HORSE_TAIL_STYLES,
+  STARTER_TACK,
+  generateHorseName,
+  getBreedStats,
+  sanitizeHorseTraits
+} from '../character/horseSchema.js';
+import { createHorseRig } from '../character/horseRig.js';
+import { DynamicRopeMesh, createWagonRig } from '../vehicles/wagonRig.js';
+import { getWagonSpec } from '../vehicles/wagonSchema.js';
+import { getMacroWorld } from '../world/macroWorld.js';
+import { getTerrainHeight } from '../world/terrain.js';
+
+function createRng(seed) {
+  let s = (seed >>> 0) || 1;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return (s & 0xfffffff) / 0x10000000;
+  };
+}
+
+function pickRng(rng, arr) {
+  return arr[Math.floor(rng() * arr.length)];
+}
+
+export function generateStableHorseRecord(seed, { preferredBreed = null, ownerId = 'stable' } = {}) {
+  const rng = createRng(seed);
+  const bp = preferredBreed
+    ? (HORSE_BUILD_PRESETS.find((b) => b.id === preferredBreed) || pickRng(rng, HORSE_BUILD_PRESETS))
+    : pickRng(rng, HORSE_BUILD_PRESETS);
+
+  const stats = getBreedStats(bp.id, { randomize: true, seed });
+  const nameList = [
+    'Copper', 'Cinder', 'Dusty', 'Sundance', 'Maverick', 'Bramble', 'Juniper', 'Blackjack',
+    'Willow', 'Buckshot', 'Silver', 'Roanoke', 'Dakota', 'Sage', 'Hickory', 'Briar', 'Comet', 'Clover', 'Smokey', 'Kestrel'
+  ];
+  const traits = sanitizeHorseTraits({
+    name: pickRng(rng, nameList) || generateHorseName(),
+    buildPreset: bp.id,
+    height: bp.height + (rng() - 0.5) * 0.08,
+    musculature: bp.musculature + (rng() - 0.5) * 0.08,
+    neckArch: bp.neckArch + (rng() - 0.5) * 0.1,
+    headProfile: bp.headProfile,
+    legFeathering: bp.legFeathering,
+    coatColor: pickRng(rng, HORSE_COAT_COLORS).hex,
+    pattern: rng() < 0.55 ? 'solid' : pickRng(rng, HORSE_PATTERNS).id,
+    patternColor: pickRng(rng, HORSE_PATTERN_COLORS).hex,
+    faceMarking: rng() < 0.45 ? 'none' : pickRng(rng, HORSE_FACE_MARKINGS).id,
+    legMarkings: rng() < 0.5 ? 'none' : pickRng(rng, HORSE_LEG_MARKINGS).id,
+    maneStyle: pickRng(rng, HORSE_MANE_STYLES).id,
+    tailStyle: pickRng(rng, HORSE_TAIL_STYLES).id,
+    maneColor: pickRng(rng, HORSE_MANE_COLORS).hex,
+    eyeColor: rng() < 0.8 ? 'dark_brown' : 'warm_amber',
+    hoofColor: 'dark_slate',
+    speedMult: stats.speedMult,
+    maxStamina: stats.maxStamina,
+    isOwned: ownerId === 'player',
+    ownerId,
+    tack: { ...STARTER_TACK }
+  });
+
+  return {
+    id: `horse_${seed >>> 0}`,
+    traits,
+    breedLabel: stats.breedLabel,
+    roleTag: stats.roleTag,
+    speedMult: stats.speedMult,
+    maxStamina: stats.maxStamina,
+    price: stats.price,
+    isOwned: ownerId === 'player',
+    ownerId
+  };
+}
+
+export class StableSystem {
+  constructor({ scene, wagonManager, npcSim, interactables = [], getSupportHeight = null } = {}) {
+    this.scene = scene;
+    this.wagonManager = wagonManager;
+    this.npcSim = npcSim;
+    this.interactables = interactables;
+    this.getSupportHeight = getSupportHeight || ((x, z) => getTerrainHeight(x, z));
+
+    this.macroWorld = getMacroWorld();
+    this.stables = new Map(); // settlementId -> stableRecord
+    this.playerExtraHorses = []; // Additional owned/delivery horses following or parked in world!
+    this._hydratedSettlementId = null;
+    this._corralGroup = new THREE.Group();
+    this._corralGroup.name = 'HydratedStableCorral';
+    this.scene.add(this._corralGroup);
+    this._hydratedHorses = []; // { record, rig }
+    this._hydratedPreviewWagons = []; // Static yard display wagons for sale/rent
+    this._economyAccumDays = 0;
+    this._nextSeed = 88421;
+
+    this._initAllStables();
+  }
+
+  _initAllStables() {
+    const settlements = this.macroWorld.settlements || [];
+    for (let i = 0; i < settlements.length; i++) {
+      const s = settlements[i];
+      const rng = createRng((i + 1) * 9187 ^ 0x51a7);
+
+      // Place each town's fenced horse paddock & wagon yard right beside its Livery Stable (never on the road!)
+      let cx = s.x - 30;
+      let cz = s.z + 28;
+      let wx = cx - 12;
+      let wz = cz - 6;
+      if (s.id === 'port_merrick') {
+        // Directly beside Port Merrick's Hero WESTGATE LIVERY & SMITHY (x=141, z=14.8), clear of all cobblestone streets!
+        cx = 141;
+        cz = 29.0;
+        wx = 125;
+        wz = 18.0;
+      } else if (s.id === 'cape_halcyon') {
+        cx = s.x - 74;
+        cz = s.z - 29.0;
+        wx = s.x - 90;
+        wz = s.z - 18.0;
+      }
+
+      const horseTarget = s.tier === 'port_city' ? 5 : s.tier === 'railhead_town' ? 4 : 3;
+      const horses = [];
+      const starterBreeds = ['quarter_horse', 'draft', 'morgan', 'mustang', 'thoroughbred', 'warmblood'];
+      for (let h = 0; h < horseTarget; h++) {
+        const breed = starterBreeds[(h + i) % starterBreeds.length];
+        horses.push(generateStableHorseRecord(this._nextSeed++, { preferredBreed: breed, ownerId: `stable:${s.id}` }));
+      }
+
+      const wagonTypes = s.tier === 'port_city'
+        ? ['buckboard', 'buggy', 'prairie_schooner']
+        : s.tier === 'railhead_town'
+          ? ['buckboard', 'prairie_schooner']
+          : ['buckboard'];
+      const wagons = wagonTypes.map((typeId, wi) => {
+        const spec = getWagonSpec(typeId);
+        return {
+          id: `st_w_${s.id}_${wi}_${this._nextSeed++}`,
+          typeId,
+          spec,
+          buyPrice: spec.buyPrice || 100,
+          rentPrice: spec.rentPrice || 12
+        };
+      });
+
+      const stable = {
+        settlementId: s.id,
+        settlementName: s.name,
+        tier: s.tier,
+        x: cx,
+        z: cz,
+        wagonYardX: wx,
+        wagonYardZ: wz,
+        horses,
+        wagons
+      };
+      this.stables.set(s.id, stable);
+
+      // Register world interactable post right at the Livery Stable / Corral gate!
+      this.interactables.push({
+        type: 'stable_shop',
+        settlementId: s.id,
+        settlementName: s.name,
+        title: `${s.name} Livery & Stables`,
+        x: cx,
+        z: cz - 5.5,
+        radius: 6.5
+      });
+    }
+  }
+
+  getStable(settlementId) {
+    return this.stables.get(settlementId) || null;
+  }
+
+  getNearestStable(pos, maxDist = 140) {
+    if (!pos) return null;
+    let best = null;
+    let bestD = maxDist;
+    for (const st of this.stables.values()) {
+      const d = Math.hypot(pos.x - st.x, pos.z - st.z);
+      if (d < bestD) {
+        bestD = d;
+        best = st;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Spawns a live world Horse entity (owned by player OR tied for a stable delivery job)
+   * that can follow in a multi-horse lead string or be mounted!
+   */
+  spawnWorldHorse(horseRecord, { x, z, yaw = 0, isDelivery = false, deliveryDestId = null } = {}) {
+    const rig = createHorseRig(horseRecord.traits);
+    const y = this.getSupportHeight(x, z, 20);
+    rig.group.position.set(x, y, z);
+    rig.group.rotation.y = yaw;
+    this.scene.add(rig.group);
+    const leadRope = new DynamicRopeMesh({ radius: 0.013, segments: 8, color: 0x6b4423, sag: 0.2 });
+    leadRope.mesh.visible = false;
+    this.scene.add(leadRope.mesh);
+    const entry = {
+      id: horseRecord.id,
+      record: horseRecord,
+      traits: horseRecord.traits,
+      rig,
+      leadRope,
+      position: new THREE.Vector3(x, y, z),
+      yaw,
+      speed: 0,
+      turnVel: 0,
+      isOwned: Boolean(horseRecord.isOwned),
+      isDelivery: Boolean(isDelivery),
+      deliveryDestId,
+      followingChain: true // Automatically follows player / player's horse in a lead string!
+    };
+    this.playerExtraHorses.push(entry);
+    return entry;
+  }
+
+  removeWorldHorse(entry) {
+    const idx = this.playerExtraHorses.indexOf(entry);
+    if (idx !== -1) this.playerExtraHorses.splice(idx, 1);
+    if (entry?.rig?.group?.parent) entry.rig.group.parent.remove(entry.rig.group);
+    if (entry?.leadRope?.mesh?.parent) entry.leadRope.mesh.parent.remove(entry.leadRope.mesh);
+  }
+
+  /**
+   * Advances multi-horse lead chains (horses tied one after the other behind the player's mount,
+   * staying together as a natural group with 3D DynamicRopeMesh lead lines!).
+   */
+  updateExtraHorses(dt, playerPos, primaryHorsePos, primaryHorseYaw = 0) {
+    if (!this.playerExtraHorses.length) return;
+    const clampedDt = Math.min(dt, 0.05);
+    const tmpA = new THREE.Vector3();
+    const tmpB = new THREE.Vector3();
+
+    for (let i = 0; i < this.playerExtraHorses.length; i++) {
+      const h = this.playerExtraHorses[i];
+      if (!h.followingChain) {
+        h.speed = THREE.MathUtils.lerp(h.speed, 0, Math.min(1, clampedDt * 6));
+        h.leadRope.mesh.visible = false;
+        h.rig.update(clampedDt, { speed: h.speed, turnVel: 0, grounded: true, verticalVel: 0, isCreator: false });
+        continue;
+      }
+
+      // Horse 0 follows the player's primary horse (or player if far); Horse i follows Horse i-1!
+      let targetPos = primaryHorsePos || playerPos;
+      if (i > 0) {
+        targetPos = this.playerExtraHorses[i - 1].position;
+      } else if (primaryHorsePos && playerPos && Math.hypot(playerPos.x - primaryHorsePos.x, playerPos.z - primaryHorsePos.z) > 18) {
+        targetPos = playerPos;
+      }
+
+      const dx = targetPos.x - h.position.x;
+      const dz = targetPos.z - h.position.z;
+      const dist = Math.hypot(dx, dz);
+      const followGap = 3.1; // Natural nose-to-tail spacing in a horse string
+
+      const prevYaw = h.yaw;
+      let targetSpeed = 0;
+      if (dist > followGap) {
+        const desiredYaw = Math.atan2(dx, dz);
+        let dYaw = ((desiredYaw - h.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+        if (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        h.yaw += dYaw * Math.min(1, clampedDt * 5.2);
+
+        const maxSpd = 14.5 * (h.traits?.speedMult || 1.0);
+        targetSpeed = Math.min(maxSpd, (dist - followGap) * 2.6 + 1.8);
+      }
+
+      h.speed = THREE.MathUtils.lerp(h.speed, targetSpeed, Math.min(1, clampedDt * 6.0));
+      if (h.speed > 0.05) {
+        const step = Math.min(Math.max(0, dist - followGap * 0.75), h.speed * clampedDt);
+        h.position.x += Math.sin(h.yaw) * step;
+        h.position.z += Math.cos(h.yaw) * step;
+      }
+      // Soft group separation from other extra horses
+      for (let j = 0; j < this.playerExtraHorses.length; j++) {
+        if (j === i) continue;
+        const other = this.playerExtraHorses[j];
+        const sdx = h.position.x - other.position.x;
+        const sdz = h.position.z - other.position.z;
+        const sd = Math.hypot(sdx, sdz);
+        if (sd > 0.01 && sd < 1.55) {
+          const push = (1.55 - sd) * 2.2 * clampedDt;
+          h.position.x += (sdx / sd) * push;
+          h.position.z += (sdz / sd) * push;
+        }
+      }
+
+      h.position.y = this.getSupportHeight(h.position.x, h.position.z, h.position.y + 0.8);
+      h.turnVel = clampedDt > 0.0001 ? (h.yaw - prevYaw) / clampedDt : 0;
+      h.rig.group.position.copy(h.position);
+      h.rig.group.rotation.y = h.yaw;
+      h.rig.update(clampedDt, {
+        speed: h.speed,
+        turnVel: h.turnVel,
+        grounded: true,
+        verticalVel: 0,
+        isCreator: false
+      });
+
+      // Render 3D lead rope connecting this horse's halter to the horse/player ahead!
+      if (dist < 14) {
+        tmpA.set(
+          h.position.x + Math.sin(h.yaw) * 1.15,
+          h.position.y + 1.35,
+          h.position.z + Math.cos(h.yaw) * 1.15
+        );
+        const aheadYaw = i > 0 ? this.playerExtraHorses[i - 1].yaw : primaryHorseYaw;
+        tmpB.set(
+          targetPos.x - Math.sin(aheadYaw) * 0.85,
+          targetPos.y + 1.15,
+          targetPos.z - Math.cos(aheadYaw) * 0.85
+        );
+        h.leadRope.setEndpoints(tmpB, tmpA, 0.22);
+      } else {
+        h.leadRope.mesh.visible = false;
+      }
+    }
+  }
+
+  /**
+   * Player buys a real horse out of a stable's finite stock!
+   */
+  buyHorse(settlementId, horseId, survivalState) {
+    const st = this.stables.get(settlementId);
+    if (!st) return { ok: false, reason: 'Stable not found.' };
+    const idx = st.horses.findIndex((h) => h.id === horseId);
+    if (idx === -1) return { ok: false, reason: 'That horse is no longer in the corral.' };
+    const rec = st.horses[idx];
+    if (!survivalState.spendCash(rec.price)) {
+      return { ok: false, reason: `Need $${rec.price} (have $${survivalState.cash.toFixed(2)}).` };
+    }
+
+    st.horses.splice(idx, 1);
+    rec.isOwned = true;
+    rec.ownerId = 'player';
+    rec.traits.isOwned = true;
+    rec.traits.ownerId = 'player';
+
+    const spawned = this.spawnWorldHorse(rec, {
+      x: st.x + 2.5,
+      z: st.z + 9.0,
+      yaw: -Math.PI * 0.5
+    });
+    if (this._hydratedSettlementId === settlementId) {
+      this._rebuildCorralVisuals(st);
+    }
+    survivalState.pushToast(`Bought ${rec.traits.name} (${rec.breedLabel}) for $${rec.price}! Following in your horse string.`, 'good');
+    return { ok: true, horse: spawned };
+  }
+
+  /**
+   * Player buys OR rents a wagon out of a stable's finite stock!
+   */
+  acquireWagon(settlementId, wagonStockId, mode, survivalState) {
+    const st = this.stables.get(settlementId);
+    if (!st) return { ok: false, reason: 'Stable not found.' };
+    const idx = st.wagons.findIndex((w) => w.id === wagonStockId);
+    if (idx === -1) return { ok: false, reason: 'That wagon is no longer available.' };
+    const rec = st.wagons[idx];
+    const isRent = mode === 'rent';
+    const cost = isRent ? rec.rentPrice : rec.buyPrice;
+
+    if (!survivalState.spendCash(cost)) {
+      return { ok: false, reason: `Need $${cost} to ${isRent ? 'rent' : 'buy'} ${rec.spec.name}.` };
+    }
+
+    st.wagons.splice(idx, 1);
+    const spawnX = st.wagonYardX ?? (st.x - 10.0);
+    const spawnZ = st.wagonYardZ ?? (st.z - 4.0);
+    const wagon = this.wagonManager.spawnWagon(rec.typeId, {
+      id: `${isRent ? 'rent' : 'own'}_${rec.id}`,
+      x: spawnX,
+      z: spawnZ,
+      yaw: -Math.PI * 0.5,
+      groundFn: this.getSupportHeight,
+      isOwned: !isRent,
+      ownerId: isRent ? `stable:${settlementId}` : 'player',
+      isRented: isRent,
+      rentedFromId: isRent ? settlementId : null
+    });
+
+    if (this._hydratedSettlementId === settlementId) {
+      this._rebuildCorralVisuals(st);
+    }
+    survivalState.pushToast(
+      isRent
+        ? `Rented ${rec.spec.name} ($${cost})! Hitch your horse to the front shafts ([R] Lead -> [T] Hitch).`
+        : `Purchased ${rec.spec.name} ($${cost})! It is now marked on your Map [M].`,
+      'good'
+    );
+    return { ok: true, wagon };
+  }
+
+  /**
+   * Returns a nearby rented wagon back to a stable, restoring stock!
+   */
+  returnRentedWagon(settlementId, wagon, survivalState) {
+    const st = this.stables.get(settlementId);
+    if (!st || !wagon || !wagon.isRented) return { ok: false, reason: 'No rented wagon to return.' };
+    const spec = wagon.spec;
+    st.wagons.push({
+      id: `st_w_ret_${this._nextSeed++}`,
+      typeId: spec.id,
+      spec,
+      buyPrice: spec.buyPrice || 100,
+      rentPrice: spec.rentPrice || 12
+    });
+    this.wagonManager.removeWagon(wagon);
+    if (this._hydratedSettlementId === settlementId) {
+      this._rebuildCorralVisuals(st);
+    }
+    survivalState.pushToast(`Returned rented ${spec.name} to ${st.settlementName} Stables.`, 'good');
+    return { ok: true };
+  }
+
+  /**
+   * Pulls 1-2 horses from a stable for a player Stable-to-Stable Horse Delivery Contract!
+   */
+  checkoutDeliveryHorses(originId, destId, count = 2) {
+    const st = this.stables.get(originId);
+    if (!st || st.horses.length <= 1) return [];
+    const take = Math.min(count, Math.max(1, st.horses.length - 1));
+    const out = [];
+    for (let i = 0; i < take; i++) {
+      const rec = st.horses.pop();
+      const spawned = this.spawnWorldHorse(rec, {
+        x: st.x + 2.0 + i * 2.2,
+        z: st.z + 9.2,
+        yaw: -Math.PI * 0.5,
+        isDelivery: true,
+        deliveryDestId: destId
+      });
+      out.push(spawned);
+    }
+    if (this._hydratedSettlementId === originId) {
+      this._rebuildCorralVisuals(st);
+    }
+    return out;
+  }
+
+  completeHorseDelivery(destId) {
+    const destStable = this.stables.get(destId);
+    let delivered = 0;
+    for (let i = this.playerExtraHorses.length - 1; i >= 0; i--) {
+      const h = this.playerExtraHorses[i];
+      if (h.isDelivery && h.deliveryDestId === destId) {
+        if (destStable) {
+          h.record.ownerId = `stable:${destId}`;
+          h.record.isOwned = false;
+          destStable.horses.push(h.record);
+        }
+        this.removeWorldHorse(h);
+        delivered++;
+      }
+    }
+    if (destStable && this._hydratedSettlementId === destId) {
+      this._rebuildCorralVisuals(destStable);
+    }
+    return delivered;
+  }
+
+  _clearCorralVisuals() {
+    while (this._corralGroup.children.length > 0) {
+      this._corralGroup.remove(this._corralGroup.children[0]);
+    }
+    this._hydratedHorses = [];
+    this._hydratedPreviewWagons = [];
+  }
+
+  _rebuildCorralVisuals(stable) {
+    this._clearCorralVisuals();
+    if (!stable) return;
+
+    const baseY = this.getSupportHeight(stable.x, stable.z, 20);
+    // Simple stylized split-rail wooden corral fence + livery hitching sign
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2d, roughness: 0.9, flatShading: true });
+    const postGeo = new THREE.BoxGeometry(0.16, 1.35, 0.16);
+    const halfW = 8.0;
+    const halfD = 6.0;
+    for (let sx = -halfW; sx <= halfW; sx += 4.0) {
+      for (const sz of [-halfD, halfD]) {
+        if (sz === halfD && Math.abs(sx) < 2.2) continue; // Corral gate opening!
+        const py = this.getSupportHeight(stable.x + sx, stable.z + sz, baseY + 1);
+        const post = new THREE.Mesh(postGeo, railMat);
+        post.position.set(stable.x + sx, py + 0.65, stable.z + sz);
+        this._corralGroup.add(post);
+      }
+    }
+    const backRail = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2, 0.11, 0.08), railMat);
+    backRail.position.set(stable.x, baseY + 1.05, stable.z - halfD);
+    this._corralGroup.add(backRail);
+    for (const side of [-halfW, halfW]) {
+      const sideRail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.11, halfD * 2), railMat);
+      sideRail.position.set(stable.x + side, baseY + 1.05, stable.z);
+      this._corralGroup.add(sideRail);
+    }
+
+    // Hydrate up to 5 actual finite horses standing in the fenced paddock!
+    const visibleCount = Math.min(stable.horses.length, 5);
+    for (let i = 0; i < visibleCount; i++) {
+      const rec = stable.horses[i];
+      const hx = stable.x - 5.2 + i * 2.6;
+      const hz = stable.z - 1.5 + ((i % 2) * 2.2);
+      const hy = this.getSupportHeight(hx, hz, baseY + 1);
+      const rig = createHorseRig(rec.traits);
+      rig.group.position.set(hx, hy, hz);
+      rig.group.rotation.y = (i % 2 === 0 ? 0.35 : -0.45);
+      this._corralGroup.add(rig.group);
+      this._hydratedHorses.push({ record: rec, rig });
+    }
+
+    // Display the stable's finite available wagons parked neatly in the wagon yard beside the livery!
+    const wyX = stable.wagonYardX ?? (stable.x - 12);
+    const wyZ = stable.wagonYardZ ?? (stable.z - 5);
+    for (let wi = 0; wi < Math.min(stable.wagons.length, 3); wi++) {
+      const wRec = stable.wagons[wi];
+      const px = wyX - wi * 4.4;
+      const pz = wyZ;
+      const py = this.getSupportHeight(px, pz, baseY + 1);
+      const preview = createWagonRig(wRec.typeId, { id: `preview_${wRec.id}`, x: px, y: py, z: pz, yaw: Math.PI });
+      preview.updateVisuals(0);
+      this._corralGroup.add(preview.group);
+      this._hydratedPreviewWagons.push(preview);
+    }
+  }
+
+  /**
+   * Off-screen living stable economy + 3D corral hydration for the nearest settlement!
+   */
+  update(dt, playerPos, simDaysDelta = 0) {
+    // 1. Hydrate only the nearest town's corral within 135m (0 FPS cost for faraway towns!)
+    const near = this.getNearestStable(playerPos, 135);
+    const nextId = near ? near.settlementId : null;
+    if (nextId !== this._hydratedSettlementId) {
+      this._hydratedSettlementId = nextId;
+      if (near) this._rebuildCorralVisuals(near);
+      else this._clearCorralVisuals();
+    }
+
+    // Gentle idle breathing/tail sway on visible corral horses
+    for (let i = 0; i < this._hydratedHorses.length; i++) {
+      this._hydratedHorses[i].rig.update(dt, {
+        speed: 0,
+        turnVel: 0,
+        grounded: true,
+        verticalVel: 0,
+        isCreator: false
+      });
+    }
+
+    // 2. Living off-screen stable-to-stable trade & NPC surplus buying (runs every ~0.35 sim days)
+    this._economyAccumDays += simDaysDelta;
+    if (this._economyAccumDays >= 0.35) {
+      this._economyAccumDays = 0;
+      this._tickLivingStableEconomy();
+    }
+  }
+
+  _tickLivingStableEconomy() {
+    const all = Array.from(this.stables.values());
+    if (all.length < 2) return;
+
+    // A. NPC townsfolk/merchants occasionally buy a surplus horse (only if stable has >= 3 so player isn't soft-locked!)
+    const richStables = all.filter((s) => s.horses.length >= 3);
+    if (richStables.length > 0 && Math.random() < 0.45) {
+      const st = richStables[Math.floor(Math.random() * richStables.length)];
+      const bought = st.horses.pop();
+      this.npcSim?._logEvent?.(
+        'trade',
+        `A frontier traveler bought ${bought.traits.name} (${bought.breedLabel}) from ${st.settlementName} Stables.`,
+        st.x,
+        st.z
+      );
+      if (this._hydratedSettlementId === st.settlementId) this._rebuildCorralVisuals(st);
+    }
+
+    // B. Stable-to-stable restock trade: a low-stock stable buys a horse from a well-stocked stable!
+    const needy = all.filter((s) => s.horses.length <= 1);
+    const donors = all.filter((s) => s.horses.length >= 4);
+    if (needy.length > 0 && donors.length > 0) {
+      const dst = needy[Math.floor(Math.random() * needy.length)];
+      const src = donors[Math.floor(Math.random() * donors.length)];
+      if (dst.settlementId !== src.settlementId) {
+        const moved = src.horses.pop();
+        moved.ownerId = `stable:${dst.settlementId}`;
+        dst.horses.push(moved);
+        this.npcSim?._logEvent?.(
+          'trade',
+          `${dst.settlementName} Stables purchased a ${moved.breedLabel} from ${src.settlementName}.`,
+          dst.x,
+          dst.z
+        );
+        if (this._hydratedSettlementId === src.settlementId) this._rebuildCorralVisuals(src);
+        if (this._hydratedSettlementId === dst.settlementId) this._rebuildCorralVisuals(dst);
+      }
+    }
+  }
+}
+
+export function createStableSystem(opts) {
+  return new StableSystem(opts);
+}
