@@ -12,6 +12,8 @@ import {
   createEnterableBuilding
 } from './buildingHelpers.js';
 import {
+  addBarberPole,
+  addBarberStation,
   addBarrel,
   addBed,
   addCampfire,
@@ -28,8 +30,10 @@ import {
   addPotbellyStove,
   addStockedShelf,
   addTableAndChairs,
+  registerBarberShopInteractable,
   registerOutfitterShopInteractable,
-  registerProvisionsShopInteractable
+  registerProvisionsShopInteractable,
+  registerWantedBoardInteractable
 } from './interiorProps.js';
 import {
   addCargoCluster,
@@ -588,6 +592,63 @@ export function buildWesternSettlement(scene, lighting, colliders = [], {
   }
 
   // =========================================================================
+  // 4b. FRONTIER BARBER & SHAVING SHOP (Enterable, beside Marshal Office!)
+  // =========================================================================
+  {
+    const bx = wx(-20.8 * xf);
+    const bz = wz(14.2 * zs);
+    const by = getTerrainHeight(bx, bz);
+    const b = createEnterableBuilding({
+      width: 6.8,
+      depth: 6.6,
+      wallHeight: 3.4,
+      porchDepth: 1.5,
+      wallMat: cfg.storeWall,
+      trimMat: cfg.storeTrim,
+      roofMat: cfg.roofMat,
+      porchMat: cfg.porchMat,
+      roofStyle: cfg.roofStyle,
+      mats: m,
+      lighting,
+      colliders,
+      walkableSurfaces,
+      x: bx,
+      y: by,
+      z: bz,
+      rotY: Math.PI,
+      falseFront: cfg.falseFront,
+      falseFrontHeight: Math.max(1.0, cfg.falseFrontH - 0.3),
+      signTitle: 'FRONTIER BARBER',
+      signSubtitle: 'SHAVES · HAIRCUTS',
+      signColors: cfg.signColors || { bg: '#221916', border: '#d9a45b', text: '#faf0dc' },
+      windows: { back: [0], left: [0], right: [0] },
+      openFrontDoors: 'ajar'
+    });
+    const g = b.group;
+    const fy = b.floorY;
+    addBarberStation(g, m, 0.0, fy, -1.1, { rotY: 0, colliders });
+    addBox(g, 2.2, 0.025, 1.6, m.rugRed, 0.0, fy + 0.06, 1.1, { cast: false });
+    addPotbellyStove(g, m, lighting, 2.3, fy, -1.9, { colliders });
+    addLantern(g, m, lighting, 0.0, fy + b.wallHeight - 0.5, 0.1, { intensity: 10, distance: 11, alwaysOn: true });
+    addBarberPole(villageGroup, m, bx + 2.8 * xf, getTerrainHeight(bx + 2.8 * xf, bz - 4.7), bz - 4.7, { colliders });
+    registerBarberShopInteractable(interactables, g, {
+      id: `barber_${settlementId}`,
+      title: `${name} Barber Shop`,
+      settlementId,
+      settlementName: name,
+      localX: 0.0,
+      localY: fy,
+      localZ: -0.3,
+      standLocalX: 0.0,
+      standLocalY: fy,
+      standLocalZ: 1.2,
+      localFaceYaw: 0,
+      radius: 2.9
+    });
+    villageGroup.add(g);
+  }
+
+  // =========================================================================
   // 5. REGIONAL SIGNATURE LANDMARKS & VILLAGE PROPS (Unique per Settlement!)
   // =========================================================================
   if (cfg.archetype === 'coastal_village') {
@@ -834,17 +895,23 @@ export function buildWesternSettlement(scene, lighting, colliders = [], {
     addWorldCollider(colliders, well, 0, 1.0, 0, 2.0, 2.0, 2.0);
   }
 
-  // Covered Frontier Wagon & Lived-In Frontier Street Props (parked cleanly off the main street shoulder!)
-  addCoveredWagon(villageGroup, m, wx(-20.5 * xf), wy(-20.5 * xf, 6.8 * zs), wz(6.8 * zs), -Math.PI / 2 + 0.18, { colliders });
+  // Covered Frontier Wagon & Lived-In Frontier Street Props (clear of Barber Shop porch!)
+  addCoveredWagon(villageGroup, m, wx(-27.2 * xf), wy(-27.2 * xf, 6.8 * zs), wz(6.8 * zs), -Math.PI / 2 + 0.18, { colliders });
   addWaterTrough(villageGroup, m, wx(15.2 * xf), wy(15.2 * xf, -5.8 * zs), wz(-5.8 * zs), 0, { colliders });
   addFlourSacks(villageGroup, m, wx(-17.8 * xf), wy(-17.8 * xf, -8.2 * zs), wz(-8.2 * zs), 0.3, { colliders });
   addHandcart(villageGroup, m, wx(-5.2 * xf), wy(-5.2 * xf, -8.5 * zs), wz(-8.5 * zs), 0.55, { colliders });
   addNoticeBoard(villageGroup, m, wx(-4.8 * xf), wy(-4.8 * xf, 7.6 * zs), wz(7.6 * zs), Math.PI - 0.25, { colliders });
+  registerWantedBoardInteractable(interactables, wx(-4.8 * xf), wy(-4.8 * xf, 7.6 * zs), wz(7.6 * zs), {
+    id: `wanted_board_${settlementId}`,
+    title: `${name} Marshal Notice Board`,
+    settlementId,
+    settlementName: name
+  });
   addWoodenBench(villageGroup, m, wx(-0.2 * xf), wy(-0.2 * xf, 8.6 * zs), wz(8.6 * zs), Math.PI, { colliders });
   addHayBaleCluster(villageGroup, m, wx(14.8 * xf), wy(14.8 * xf, 12.2 * zs), wz(12.2 * zs), -0.2, { colliders });
   addWheelbarrow(villageGroup, m, wx(0.6 * xf), wy(0.6 * xf, 11.5 * zs), wz(11.5 * zs), -0.6, { fill: 'coal', colliders });
   addTimberStack(villageGroup, m, wx(15.5 * xf), wy(15.5 * xf, 17.0 * zs), wz(17.0 * zs), Math.PI / 2, { colliders });
-  addCargoCluster(villageGroup, m, wx(-19.5 * xf), wy(-19.5 * xf, 9.6 * zs), wz(9.6 * zs), 0.4, { colliders });
+  addCargoCluster(villageGroup, m, wx(-17.6 * xf), wy(-17.6 * xf, 8.8 * zs), wz(8.8 * zs), 0.4, { colliders });
 
   // Western Edge Campfire
   {

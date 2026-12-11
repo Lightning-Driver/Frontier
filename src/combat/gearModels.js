@@ -241,9 +241,15 @@ export function createPhysicalGearRenderer({ characterRig, horseRig, survivalSta
     horseRig.joints.barrel.add(horsePackLeft, horsePackRight, horseScabbard.group);
   }
 
-  function sync() {
+  function sync(drawState = null) {
     if (!survivalState) return;
     const hideOnPlayerFP = Boolean(characterRig?._firstPersonHidden);
+    // Keep weapon rendered in its holster/sling/scabbard while the hand is reaching for it (first ~45% of draw!)
+    const stillInGear = Boolean(drawState && drawState.active && !drawState.isHolstering && !drawState.weaponInHand);
+    const drawnFromHolsterR = stillInGear && drawState.weaponId === 'revolver_colt' && (drawState.source === 'holster' || drawState.hand === 'dual' || drawState.hand === 'right');
+    const drawnFromHolsterL = stillInGear && drawState.weaponId === 'revolver_colt' && (drawState.source === 'left_holster' || drawState.hand === 'dual' || drawState.hand === 'left');
+    const drawnFromSling = stillInGear && drawState.source === 'sling';
+    const drawnFromScabbard = stillInGear && drawState.source === 'scabbard';
 
     // Player's worn Trail Pack
     const showPlayerPack = !hideOnPlayerFP && survivalState.playerPacks >= 1;
@@ -254,15 +260,15 @@ export function createPhysicalGearRenderer({ characterRig, horseRig, survivalSta
     const showRightHolster = !hideOnPlayerFP && Boolean(survivalState.hasRightHolster);
     const showLeftHolster = !hideOnPlayerFP && Boolean(survivalState.hasLeftHolster);
     rightHipHolster.group.visible = showRightHolster;
-    rightHipHolster.revolverMesh.visible = showRightHolster && survivalState.holsterWeapon === 'revolver_colt';
+    rightHipHolster.revolverMesh.visible = showRightHolster && (survivalState.holsterWeapon === 'revolver_colt' || drawnFromHolsterR);
     leftHipHolster.group.visible = showLeftHolster;
-    leftHipHolster.revolverMesh.visible = showLeftHolster && survivalState.leftHolsterWeapon === 'revolver_colt';
+    leftHipHolster.revolverMesh.visible = showLeftHolster && (survivalState.leftHolsterWeapon === 'revolver_colt' || drawnFromHolsterL);
 
     // Player's Diagonal Shoulder Sling + stowed Rifle / Shotgun (offset cleanly behind Trail Pack if wearing both!)
     shoulderSling.group.visible = !hideOnPlayerFP && survivalState.hasSling;
     shoulderSling.weaponPivot.position.z = survivalState.playerPacks >= 1 ? -0.285 : -0.165;
-    shoulderSling.rifleMesh.visible = !hideOnPlayerFP && survivalState.slingWeapon === 'carbine_rifle';
-    shoulderSling.shotgunMesh.visible = !hideOnPlayerFP && survivalState.slingWeapon === 'coach_shotgun';
+    shoulderSling.rifleMesh.visible = !hideOnPlayerFP && (survivalState.slingWeapon === 'carbine_rifle' || (drawnFromSling && drawState.weaponId === 'carbine_rifle'));
+    shoulderSling.shotgunMesh.visible = !hideOnPlayerFP && (survivalState.slingWeapon === 'coach_shotgun' || (drawnFromSling && drawState.weaponId === 'coach_shotgun'));
 
     // Horse's Left & Right Saddle Trail Packs (same physical pack!)
     horsePackLeft.visible = survivalState.horsePacks >= 1;
@@ -270,8 +276,8 @@ export function createPhysicalGearRenderer({ characterRig, horseRig, survivalSta
 
     // Horse's Leather Saddle Scabbard + stowed Rifle / Shotgun
     horseScabbard.group.visible = survivalState.hasScabbard;
-    horseScabbard.rifleMesh.visible = survivalState.scabbardWeapon === 'carbine_rifle';
-    horseScabbard.shotgunMesh.visible = survivalState.scabbardWeapon === 'coach_shotgun';
+    horseScabbard.rifleMesh.visible = survivalState.scabbardWeapon === 'carbine_rifle' || (drawnFromScabbard && drawState.weaponId === 'carbine_rifle');
+    horseScabbard.shotgunMesh.visible = survivalState.scabbardWeapon === 'coach_shotgun' || (drawnFromScabbard && drawState.weaponId === 'coach_shotgun');
   }
 
   survivalState.onChange(() => sync());

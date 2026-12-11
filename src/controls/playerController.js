@@ -174,6 +174,10 @@ export class PlayerController {
     this.onOpenCreator = null;
     this.onOpenShop = null;
     this.onOpenProvisions = null;
+    this.onOpenBarber = null;
+    this.onOpenWantedBoard = null;
+    this.queryStealableAsset = null;
+    this.onStealAsset = null;
     this.onInteractNpc = null;
     this.onHitboxDebugChange = null;
     this.onFallImpact = null;
@@ -607,16 +611,27 @@ export class PlayerController {
 
   _canDriveCaravanWagon(wagon) {
     if (!wagon?._isNpcCaravan) return true;
-    return wagon._caravanGroup?.playerContractRole === 'driver';
+    return wagon._caravanGroup?.playerContractRole === 'driver' || Boolean(wagon._stolenByPlayer);
   }
 
-  enterWagon(wagon, seat = 'driver') {
+  enterWagon(wagon, seat = 'driver', { allowHijack = false } = {}) {
     if (!wagon || this.devMode || this.isInPortraitMode() || this.cameraMode === 'transition') return false;
     if (this.isMounted) this.dismountHorse();
     if (this.isLeadingHorse) this.stopLeadingHorse();
 
     const wantDriver = seat !== 'passenger';
-    const resolvedSeat = (wantDriver && this._canDriveCaravanWagon(wagon)) ? 'driver' : 'passenger';
+    const isHijack = Boolean(wantDriver && wagon._isNpcCaravan && !this._canDriveCaravanWagon(wagon) && allowHijack);
+    if (isHijack) {
+      wagon._stolenByPlayer = true;
+      this.npcHydrator?.reportCrime?.({
+        crime: 'wagon_theft',
+        pos: wagon.position,
+        playerPos: this.position,
+        stolenLabel: wagon._caravanGroup?.name || 'caravan wagon'
+      });
+      this.onHorseFollowToast?.('Hijacked the caravan wagon! Watch for witnesses!', 'danger');
+    }
+    const resolvedSeat = (wantDriver && (this._canDriveCaravanWagon(wagon) || isHijack)) ? 'driver' : 'passenger';
 
     this.activeWagon = wagon;
     this.wagonSeat = resolvedSeat;
@@ -638,8 +653,14 @@ export class PlayerController {
     const next = targetSeat === 'passenger' ? 'passenger' : 'driver';
     if (this.wagonSeat === next) return false;
     if (next === 'driver' && !this._canDriveCaravanWagon(this.activeWagon)) {
-      this.onHorseFollowToast?.('The caravan teamster holds the reins — hire on as Wagon Driver to drive.', 'info');
-      return false;
+      this.activeWagon._stolenByPlayer = true;
+      this.npcHydrator?.reportCrime?.({
+        crime: 'wagon_theft',
+        pos: this.activeWagon.position,
+        playerPos: this.position,
+        stolenLabel: this.activeWagon._caravanGroup?.name || 'caravan wagon'
+      });
+      this.onHorseFollowToast?.('Seized the caravan reins — wagon theft!', 'danger');
     }
     this.wagonSeat = next;
     if (this.activeWagon._isNpcCaravan) {
@@ -812,13 +833,36 @@ export class PlayerController {
       return { key: 'R', text: `Leading ${hName} — Walk to a wagon's shafts & press [T] to hitch · [R] Stop Leading` };
     }
 
-    // 4. Outfitter Wardrobe & General Store Provisions Counter
+    // 4. Outfitter Wardrobe, General Store, Barber Parlor & Wanted Notice Board
     const shop = this.getNearbyInteractable();
     if (shop && shop.type === 'outfitter_shop') {
       return { key: 'E', text: `Try On & Buy Clothing — ${shop.title}` };
     }
     if (shop && shop.type === 'provisions_shop') {
       return { key: 'E', text: `Provisions, Gear & Gold Assayer — ${shop.title}` };
+    }
+    if (shop && shop.type === 'barber_shop') {
+      return { key: 'E', text: `Barber & Shaving Parlor — ${shop.title}` };
+    }
+    if (shop && shop.type === 'wanted_board') {
+      return { key: 'E', text: `Read Wanted & Frontier Notices — ${shop.title}` };
+    }
+
+    // 4a. Nearby Unowned Corral Horse / Stable Wagon (Steal with [T] — only witnessed if seen!)
+    const stealable = this.queryStealableAsset?.(this.position);
+    if (stealable) {
+      if (stealable.kind === 'corral_horse') {
+        return {
+          key: 'T',
+          text: `Steal ${stealable.record.traits.name} (${stealable.record.breedLabel}) · [E] Livery Shop`
+        };
+      }
+      if (stealable.kind === 'stable_wagon') {
+        return {
+          key: 'T',
+          text: `Steal ${stealable.record.spec.name} (Unowned) · [E] Livery Shop`
+        };
+      }
     }
 
     // 4b. World Survival Interactions (Campfire Cooking/Resting, Gold Panning Claims, Fresh Water Refill)
@@ -827,7 +871,7 @@ export class PlayerController {
       return { key: extra.key || 'E', text: extra.text };
     }
 
-    // 5. Nearby Wagon (Drive, Board Bed/Cabin, or Unhitch Horse) — includes NPC Caravan Wagons!
+    // 5. Nearby Wagon (Drive, Board Bed/Cabin, Hijack, or Unhitch Horse) — includes NPC Caravan Wagons!
     const nearWagon = this.wagonManager?.queryNearbyWagonInteraction(this.position, {
       isLeadingHorse: false,
       playerHorseRef: this.horseRef
@@ -841,7 +885,9 @@ export class PlayerController {
             ? { key: 'T', text: `Take Reins — Caravan Wagon (${gName}) · [B] Ride Passenger` }
             : { key: 'T', text: `Ride Passenger — Caravan Wagon (${gName}) · [B] Take Reins` };
         }
-        return { key: 'T', text: `Ride Passenger — Caravan Wagon (${gName})` };
+        return nearWagon.zone === 'driver'
+          ? { key: 'T', text: `Ride Passenger (${gName}) · [B] Hijack Reins (Wagon Theft!)` }
+          : { key: 'T', text: `Ride Passenger — Caravan Wagon (${gName}) · [B] Hijack Reins` };
       }
       const hName = this.horseRig?.traits.name || 'Horse';
       const hitchInfo = `(${w.getHitchedCount()}/${w.spec.requiredHorses} Horses)`;
@@ -855,10 +901,23 @@ export class PlayerController {
       return { key: 'T', text: `Ride ${w.spec.name} (${w.spec.passengerSeat.label}) · [B] Driver's Seat${unhitchHint}` };
     }
 
-    // 5b. Nearby Hydrated Frontier NPC (Greet / Inspect Job & Relationships)
-    const nearNpc = this.npcHydrator?.getNearestInteractableNpc(this.position, 3.0);
+    // 5b. Nearby Hydrated Frontier NPC (Greet / Rob Held-Up Victim / Call Holdup when armed!)
+    const nearNpc = this.npcHydrator?.getNearestInteractableNpc(this.position, 3.2);
     if (nearNpc) {
-      return { key: 'E', text: `Greet ${nearNpc.profile.fullName} · ${nearNpc.activityLabel}` };
+      if (nearNpc.combatState === 'held_up') {
+        return { key: 'E', text: `Demand / Rob ${nearNpc.profile.fullName} (Hands Up!)` };
+      }
+      const holdupSuffix = this.isWeaponArmed?.() ? ' · [C] Call Holdup' : '';
+      return { key: 'E', text: `Greet ${nearNpc.profile.fullName} · ${nearNpc.activityLabel}${holdupSuffix}` };
+    }
+
+    // 5c. Live Holdup prompt when armed & facing nearby NPCs (within 14m)
+    if (this.isWeaponArmed?.() && this.npcHydrator?.getNearbyHoldupCount) {
+      this.camera.getWorldDirection(this._tmpVecA);
+      const hCount = this.npcHydrator.getNearbyHoldupCount(this.position, this._tmpVecA);
+      if (hCount > 0) {
+        return { key: 'C', text: `Call a Holdup! (${hCount} ${hCount === 1 ? 'person' : 'people'} in sight)` };
+      }
     }
 
     // 6. Nearby Unhitched Horse (Mount or Lead)
@@ -999,12 +1058,16 @@ export class PlayerController {
             this.onOpenShop?.(shop);
           } else if (shop && shop.type === 'provisions_shop') {
             this.onOpenProvisions?.(shop);
+          } else if (shop && shop.type === 'barber_shop') {
+            this.onOpenBarber?.(shop);
+          } else if (shop && shop.type === 'wanted_board') {
+            this.onOpenWantedBoard?.(shop);
           } else {
             const extra = this.getExtraInteractionPrompt?.();
             if (extra && typeof extra.onTrigger === 'function') {
               extra.onTrigger();
             } else {
-              const nearNpc = this.npcHydrator?.getNearestInteractableNpc(this.position, 3.0);
+              const nearNpc = this.npcHydrator?.getNearestInteractableNpc(this.position, 3.2);
               if (nearNpc) {
                 this.npcHydrator.setTalkingNpc(nearNpc.id, 9.0);
                 this.onInteractNpc?.(nearNpc);
@@ -1026,14 +1089,19 @@ export class PlayerController {
             this.hitchHorseToWagon(nearWagon.wagon);
           }
         } else {
-          const nearWagon = this.wagonManager?.queryNearbyWagonInteraction(this.position, {
-            isLeadingHorse: false,
-            playerHorseRef: this.horseRef
-          }) || this.npcHydrator?.queryNearbyCaravanWagon(this.position);
-          if (nearWagon && (nearWagon.zone === 'driver' || nearWagon.zone === 'passenger')) {
-            this.enterWagon(nearWagon.wagon, nearWagon.zone);
-          } else if (this.canMountHorse()) {
-            this.mountHorse();
+          const stealable = this.queryStealableAsset?.(this.position);
+          if (stealable) {
+            this.onStealAsset?.(stealable);
+          } else {
+            const nearWagon = this.wagonManager?.queryNearbyWagonInteraction(this.position, {
+              isLeadingHorse: false,
+              playerHorseRef: this.horseRef
+            }) || this.npcHydrator?.queryNearbyCaravanWagon(this.position);
+            if (nearWagon && (nearWagon.zone === 'driver' || nearWagon.zone === 'passenger')) {
+              this.enterWagon(nearWagon.wagon, nearWagon.zone);
+            } else if (this.canMountHorse()) {
+              this.mountHorse();
+            }
           }
         }
       } else if (e.code === 'KeyQ' && !this.devMode && !e.repeat) {
@@ -1051,8 +1119,9 @@ export class PlayerController {
             playerHorseRef: this.horseRef
           }) || this.npcHydrator?.queryNearbyCaravanWagon(this.position);
           if (nearWagon) {
-            const altSeat = nearWagon.zone === 'driver' ? 'passenger' : 'driver';
-            this.enterWagon(nearWagon.wagon, altSeat);
+            const isUncontractedCaravan = nearWagon.wagon._isNpcCaravan && !this._canDriveCaravanWagon(nearWagon.wagon);
+            const altSeat = isUncontractedCaravan ? 'driver' : (nearWagon.zone === 'driver' ? 'passenger' : 'driver');
+            this.enterWagon(nearWagon.wagon, altSeat, { allowHijack: isUncontractedCaravan });
           }
         }
       } else if (e.code === 'KeyR' && !this.devMode && !e.repeat) {

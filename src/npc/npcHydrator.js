@@ -28,12 +28,28 @@ function shortestAngleDelta(from, to) {
 }
 
 export class NpcHydrator {
-  constructor(scene, npcSim, { lighting = null, getSupportHeight = null, collidesHorizontal = null } = {}) {
+  constructor(
+    scene,
+    npcSim,
+    {
+      lighting = null,
+      getSupportHeight = null,
+      collidesHorizontal = null,
+      colliders = [],
+      terrainStreamer = null,
+      npcMemory = null,
+      getPlayerSnapshot = null
+    } = {}
+  ) {
     this.scene = scene;
     this.npcSim = npcSim;
     this.lighting = lighting;
     this.getSupportHeight = getSupportHeight || ((x, z) => getTerrainHeight(x, z));
     this.collidesHorizontal = collidesHorizontal || (() => false);
+    this.colliders = colliders || [];
+    this.terrainStreamer = terrainStreamer;
+    this.npcMemory = npcMemory;
+    this.getPlayerSnapshot = getPlayerSnapshot;
 
     // Active hydrated NPC entities: Map<npcId, entity>
     this.active = new Map();
@@ -51,24 +67,39 @@ export class NpcHydrator {
     this._queuedIds = new Set();
 
     this._scanAccum = 0;
+    this._marshalScanAccum = 0;
+    this._calloutCooldown = 0;
+    this._lastWitnessToastSec = -999;
     this._hitboxDebug = false;
     this._talkingNpcId = -1;
     this._talkingTimer = 0;
     this._nextAmbushId = 900000;
     this._standoff = null;
     this._standoffCooldown = 0;
+    this._wantedStandoffCooldown = 0;
     this.onNpcFireShot = null;
     this.onOutlawAlert = null;
     this.onGunshotNotified = null;
     this.onStandoffStart = null;
     this.onStandoffUpdate = null;
     this.onStandoffEnd = null;
+    this.onWitnessAlert = null;
 
-    // Reusable scratch vectors (zero per-frame GC)
+    // Reusable scratch vectors & raycast helpers (zero per-frame GC)
     this._tmpA = new THREE.Vector3();
     this._tmpB = new THREE.Vector3();
     this._tmpC = new THREE.Vector3();
     this._tmpD = new THREE.Vector3();
+    this._losRay = new THREE.Ray();
+    this._losOrigin = new THREE.Vector3();
+    this._losDir = new THREE.Vector3();
+    this._losHit = new THREE.Vector3();
+    this._dynColBuf = [];
+  }
+
+  bindWitnessSystems({ npcMemory = null, getPlayerSnapshot = null } = {}) {
+    if (npcMemory) this.npcMemory = npcMemory;
+    if (getPlayerSnapshot) this.getPlayerSnapshot = getPlayerSnapshot;
   }
 
   setHitboxDebug(enabled) {
@@ -218,24 +249,198 @@ export class NpcHydrator {
     return gear;
   }
 
+  _getNpcDrawDuration(ent) {
+    const isLongarm = ent?.weaponId && ent.weaponId !== 'revolver_colt';
+    const base = isLongarm ? 0.96 : 0.68;
+    const isSkilled =
+      ent?.profile?.job === NPC_JOB.MARSHAL ||
+      ent?.profile?.job === NPC_JOB.CARAVAN_GUARD ||
+      ent?.group?.kind === GROUP_KIND.MARSHAL ||
+      ent?.group?.kind === GROUP_KIND.OUTLAW ||
+      ent?.ambushOnly;
+    return isSkilled ? base * 0.80 : base * 1.08;
+  }
+
+  _requestNpcDraw(ent) {
+    if (!ent || !ent.isArmed || ent.isDead) return;
+    if (ent.drawState === 'ready' || ent.drawState === 'drawing') return;
+    ent.drawDuration = this._getNpcDrawDuration(ent);
+    ent.drawState = 'drawing';
+    if (ent.drawState !== 'holstering') {
+      ent.drawProgress = Math.max(0, ent.drawProgress || 0);
+    }
+  }
+
+  _requestNpcHolster(ent) {
+    if (!ent || !ent.isArmed) return;
+    if (ent.drawState === 'holstered' || ent.drawState === 'holstering') return;
+    ent.drawDuration = this._getNpcDrawDuration(ent) * 0.8;
+    ent.drawState = 'holstering';
+  }
+
+  _tickNpcDraw(ent, dt) {
+    if (!ent || !ent.isArmed || ent.isDead) return;
+    const dur = Math.max(0.25, ent.drawDuration || 0.72);
+    if (ent.drawState === 'drawing') {
+      ent.drawProgress = Math.min(1, (ent.drawProgress || 0) + dt / dur);
+      if (ent.drawProgress >= 1) {
+        ent.drawProgress = 1;
+        ent.drawState = 'ready';
+      }
+    } else if (ent.drawState === 'holstering') {
+      ent.drawProgress = Math.max(0, (ent.drawProgress || 1) - dt / dur);
+      if (ent.drawProgress <= 0) {
+        ent.drawProgress = 0;
+        ent.drawState = 'holstered';
+      }
+    }
+  }
+
   _syncNpcWeaponVisuals(ent) {
     const gear = ent?.weaponGear;
     if (!gear) return;
-    const drawn = !ent.isDead && (ent.combatState === 'hostile' || ent.combatState === 'standoff');
+    const grabT = gear.isSidearm ? 0.45 : 0.48;
+    const inHand =
+      !ent.isDead &&
+      (ent.drawState === 'ready' ||
+        ((ent.drawState === 'drawing' || ent.drawState === 'holstering') && (ent.drawProgress || 0) >= grabT));
 
-    gear.handWeapon.group.visible = drawn;
+    gear.handWeapon.group.visible = inHand;
     if (gear.handWeapon.flash) {
-      gear.handWeapon.flash.visible = drawn && ent.muzzleFlashTimer > 0;
+      gear.handWeapon.flash.visible = inHand && ent.muzzleFlashTimer > 0;
     }
 
     if (gear.hipHolster) {
       gear.hipHolster.group.visible = true;
-      gear.hipHolster.revolverMesh.visible = !drawn;
+      gear.hipHolster.revolverMesh.visible = !inHand;
     }
     if (gear.shoulderSling) {
       gear.shoulderSling.group.visible = true;
-      gear.shoulderSling.rifleMesh.visible = !drawn && gear.weaponId === 'carbine_rifle';
-      gear.shoulderSling.shotgunMesh.visible = !drawn && gear.weaponId === 'coach_shotgun';
+      gear.shoulderSling.rifleMesh.visible = !inHand && gear.weaponId === 'carbine_rifle';
+      gear.shoulderSling.shotgunMesh.visible = !inHand && gear.weaponId === 'coach_shotgun';
+    }
+  }
+
+  /**
+   * Computes diurnal lighting visibility (1.0 daylight, 0.72 dawn/dusk, 0.44 night).
+   */
+  getLightingVisibility() {
+    const h = this.lighting ? this.lighting.timeHours : 12;
+    if (h >= 7.0 && h <= 17.5) return 1.0;
+    if ((h >= 5.5 && h < 7.0) || (h > 17.5 && h <= 19.8)) return 0.72;
+    return 0.44;
+  }
+
+  /**
+   * Fast AABB + terrain ridge raycast: ensures NPCs CANNOT see through building walls,
+   * solid fences, boulders, or hills!
+   */
+  hasUnobstructedLineOfSight(ax, ay, az, bx, by, bz) {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dz = bz - az;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 0.4) return true;
+
+    const invD = 1 / dist;
+    this._losOrigin.set(ax, ay, az);
+    this._losDir.set(dx * invD, dy * invD, dz * invD);
+    this._losRay.set(this._losOrigin, this._losDir);
+
+    const maxHitDist = dist - 0.35;
+    const midX = (ax + bx) * 0.5;
+    const midZ = (az + bz) * 0.5;
+    const halfSpan = dist * 0.5 + 14;
+
+    // 1. Static settlement walls, building colliders & solid props
+    for (let i = 0; i < this.colliders.length; i++) {
+      const box = this.colliders[i];
+      // Fast 2D cull before full ray-AABB intersection
+      if (box.max.x < midX - halfSpan || box.min.x > midX + halfSpan) continue;
+      if (box.max.z < midZ - halfSpan || box.min.z > midZ + halfSpan) continue;
+      // Ignore very low curbs/steps below waist height that wouldn't block eye-to-chest sight
+      if (box.max.y < Math.min(ay, by) - 0.35) continue;
+      if (this._losRay.intersectBox(box, this._losHit)) {
+        const hd = this._losOrigin.distanceTo(this._losHit);
+        if (hd > 0.25 && hd < maxHitDist) return false;
+      }
+    }
+
+    // 2. Dynamic terrain boulders/trees
+    if (this.terrainStreamer?.getNearbyColliders) {
+      const nearCols = this.terrainStreamer.getNearbyColliders(midX, midZ, this._dynColBuf);
+      for (let i = 0; i < nearCols.length; i++) {
+        const box = nearCols[i];
+        if (box.max.y < Math.min(ay, by) - 0.35) continue;
+        if (this._losRay.intersectBox(box, this._losHit)) {
+          const hd = this._losOrigin.distanceTo(this._losHit);
+          if (hd > 0.25 && hd < maxHitDist) return false;
+        }
+      }
+    }
+
+    // 3. Terrain hillcrest check every 4.5m
+    for (let t = 4.5; t < maxHitDist; t += 4.5) {
+      const sx = ax + this._losDir.x * t;
+      const sy = ay + this._losDir.y * t;
+      const sz = az + this._losDir.z * t;
+      if (sy < getTerrainHeight(sx, sz) - 0.15) return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * Strict NPC vision test: forward horizontal FOV cone + distance + unobstructed wall/terrain LOS!
+   * NPCs CANNOT see behind their back or through solid walls.
+   */
+  canNpcSeePlayer(ent, playerPos, { maxDist = 34, fovCos = 0.28, allowCloseBackBump = false } = {}) {
+    if (!ent || ent.isDead || !playerPos) return false;
+    const vis = this.getLightingVisibility();
+    const effMaxDist = maxDist * (0.58 + 0.42 * vis);
+
+    const dx = playerPos.x - ent.x;
+    const dz = playerPos.z - ent.z;
+    const dist2D = Math.hypot(dx, dz);
+    if (dist2D > effMaxDist) return false;
+
+    if (dist2D > 0.05) {
+      const fx = Math.sin(ent.yaw);
+      const fz = Math.cos(ent.yaw);
+      const dot = (fx * dx + fz * dz) / dist2D;
+      if (dot < fovCos && !(allowCloseBackBump && dist2D < 1.1)) {
+        return false;
+      }
+    }
+
+    return this.hasUnobstructedLineOfSight(
+      ent.x,
+      ent.y + 1.56,
+      ent.z,
+      playerPos.x,
+      playerPos.y - 0.32,
+      playerPos.z
+    );
+  }
+
+  /**
+   * When an NPC actually spots a threat or crime, they shout a warning — nearby NPCs within earshot
+   * turn around to investigate the shout and can THEN spot the player with genuine FOV + LOS!
+   */
+  alertNearbyNpcCallout(callerEnt, targetPos, shoutText = '', radius = 24) {
+    if (!callerEnt || !targetPos) return;
+    if (shoutText && this._calloutCooldown <= 0) {
+      this._calloutCooldown = 2.8;
+      this.onOutlawAlert?.(`${callerEnt.profile?.fullName || 'Bystander'}: "${shoutText}"`);
+    }
+    for (const other of this.active.values()) {
+      if (other.isDead || other.id === callerEnt.id) continue;
+      if (other.combatState === 'hostile' || other.combatState === 'held_up' || other.combatState === 'witness_fleeing') continue;
+      const d = Math.hypot(other.x - callerEnt.x, other.z - callerEnt.z);
+      if (d <= radius) {
+        other.investigatePos = { x: targetPos.x, z: targetPos.z };
+        other.investigateTimer = 5.5;
+      }
     }
   }
 
@@ -599,17 +804,27 @@ export class NpcHydrator {
       conversingWithId: -1,
       activityLabel: desc.sched?.activityLabel || 'On the frontier trail',
       animAccum: 0,
-      // Combat & Standoff state (Milestone 4+)
+      // Combat, Draw Animation, Holdup & Witness state
       hp: 100,
       isDead: false,
       bleeding: 0,
-      combatState: 'calm', // 'calm' | 'standoff' | 'fleeing' | 'hostile'
+      combatState: 'calm', // 'calm' | 'standoff' | 'held_up' | 'witness_fleeing' | 'fleeing' | 'hostile'
       panicTimer: 0,
       fireCooldown: 1.4 + (id % 4) * 0.35,
       muzzleFlashTimer: 0,
       isArmed: loadout.isArmed,
       weaponId: loadout.weaponId,
       weaponGear,
+      drawState: 'holstered', // 'holstered' | 'drawing' | 'ready' | 'holstering'
+      drawProgress: 0,
+      drawDuration: 0.72,
+      wasHostileFirst: false,
+      heldUpTimer: 0,
+      heldUpNerve: 0,
+      heldUpRobbed: false,
+      witnessingCrime: null,
+      investigatePos: null,
+      investigateTimer: 0,
       standoffRole: null, // 'lead' | 'backup' | null
       standoffFlankAngle: 0,
       outlawWarned: false,
@@ -619,6 +834,8 @@ export class NpcHydrator {
     entity.rig.group.rotation.x = 0;
     entity.rig.group.rotation.z = 0;
     entity.rig.setAimingPose(false, false);
+    entity.rig.setDrawPose(false);
+    entity.rig.setHandsUpPose(false);
     this._syncNpcWeaponVisuals(entity);
     entity.rig.group.position.set(initX, initY, initZ);
     entity.rig.group.rotation.y = initYaw;
@@ -644,20 +861,35 @@ export class NpcHydrator {
 
   /**
    * Applies anatomical ballistic trauma from CombatSystem to a hydrated NPC.
+   * Respects self-defense (outlaws or NPCs who turned hostile first do NOT count as crimes).
    */
-  applyNpcBallisticHit(ent, impact, shooterPos = null) {
+  applyNpcBallisticHit(ent, impact, shooterPos = null, { isPlayerShot = true } = {}) {
     if (!ent || ent.isDead || !impact) return { killed: false };
+    const wasNonHostileTarget =
+      ent.group?.kind !== GROUP_KIND.OUTLAW &&
+      !ent.ambushOnly &&
+      !ent.wasHostileFirst &&
+      ent.combatState !== 'hostile';
+
     ent.hp = Math.max(0, ent.hp - impact.damage);
     ent.bleeding = Math.min(14, ent.bleeding + (impact.bleedRate || 0) * 0.16);
 
     if (impact.isFatal || ent.hp <= 0) {
       this._killNpcEntity(ent);
+      if (isPlayerShot && wasNonHostileTarget && shooterPos) {
+        this.reportCrime({ crime: 'murder', pos: { x: ent.x, y: ent.y + 1.4, z: ent.z }, targetEnt: ent, playerPos: shooterPos });
+      }
       return { killed: true };
+    }
+
+    if (isPlayerShot && wasNonHostileTarget && shooterPos) {
+      this.reportCrime({ crime: 'assault', pos: { x: ent.x, y: ent.y + 1.4, z: ent.z }, targetEnt: ent, playerPos: shooterPos });
     }
 
     if (ent.isArmed) {
       ent.combatState = 'hostile';
-      ent.fireCooldown = Math.min(ent.fireCooldown, 0.95);
+      this._requestNpcDraw(ent);
+      ent.fireCooldown = Math.min(ent.fireCooldown, 0.85);
       this._syncNpcWeaponVisuals(ent);
     } else {
       ent.combatState = 'fleeing';
@@ -667,18 +899,36 @@ export class NpcHydrator {
       }
     }
 
-    // Rally nearby armed defenders, groupmates, and armed kin when someone is shot!
+    // Rally nearby armed defenders, groupmates, and armed kin who see or hear the shot!
     const kinIds = new Set(this.npcSim?.social?.getFriendlyCompanionIds?.(ent.id) || []);
     for (const other of this.active.values()) {
       if (other.isDead || other.id === ent.id) continue;
+      if (other.combatState === 'held_up' && other.id !== ent.id) {
+        // Shooting someone during a holdup snaps nearby armed victims out of paralysis!
+        if (other.isArmed) {
+          other.combatState = 'hostile';
+          this._requestNpcDraw(other);
+          other.fireCooldown = 0.65 + Math.random() * 0.45;
+        } else {
+          other.combatState = 'witness_fleeing';
+        }
+        continue;
+      }
       const d = Math.hypot(other.x - ent.x, other.z - ent.z);
       const sameGroup = Boolean(ent.group && other.group === ent.group);
       const isKin = kinIds.has(other.id);
-      if (other.isArmed && (sameGroup || isKin || d < 36)) {
+      if (other.isArmed && (sameGroup || isKin || d < 32)) {
+        if (shooterPos && d > 14 && !this.canNpcSeePlayer(other, shooterPos, { maxDist: 36, fovCos: -1 })) {
+          // Behind a wall -> turns to investigate first rather than magically x-ray shooting!
+          other.investigatePos = { x: shooterPos.x, z: shooterPos.z };
+          other.investigateTimer = 7.0;
+          continue;
+        }
         other.combatState = 'hostile';
-        other.fireCooldown = Math.min(other.fireCooldown || 1.2, 0.95 + Math.random() * 0.55);
+        this._requestNpcDraw(other);
+        other.fireCooldown = Math.min(other.fireCooldown || 1.2, 0.85 + Math.random() * 0.55);
         this._syncNpcWeaponVisuals(other);
-      } else if (!other.isArmed && d < 28) {
+      } else if (!other.isArmed && d < 26) {
         other.combatState = 'fleeing';
         other.panicTimer = 15.0;
       }
@@ -695,8 +945,11 @@ export class NpcHydrator {
     ent.hp = 0;
     ent.speed = 0;
     ent.combatState = 'calm';
+    ent.witnessingCrime = null;
     ent.muzzleFlashTimer = 0;
     ent.rig.setAimingPose(false, false);
+    ent.rig.setDrawPose(false);
+    ent.rig.setHandsUpPose(false);
     this._syncNpcWeaponVisuals(ent);
     // Lay rig cleanly onto the ground
     ent.rig.group.rotation.x = -Math.PI * 0.48;
@@ -705,7 +958,8 @@ export class NpcHydrator {
   }
 
   /**
-   * Alerts nearby hydrated NPCs to gunfire: armed defenders & outlaws draw iron and fight; unarmed civilians scatter.
+   * Alerts nearby hydrated NPCs to gunfire: NPCs within earshot turn toward the sound;
+   * armed defenders & outlaws with LOS visibly draw iron; unarmed civilians scatter.
    */
   notifyGunshot(originPos) {
     this.onGunshotNotified?.(originPos);
@@ -718,15 +972,24 @@ export class NpcHydrator {
       const d = Math.hypot(ent.x - originPos.x, ent.z - originPos.z);
       const isOutlaw = ent.group?.kind === GROUP_KIND.OUTLAW || ent.ambushOnly;
       if (isOutlaw && d < 68) {
+        ent.wasHostileFirst = true;
         ent.combatState = 'hostile';
-        ent.fireCooldown = Math.min(ent.fireCooldown, 1.0 + Math.random() * 0.6);
+        this._requestNpcDraw(ent);
+        ent.fireCooldown = Math.min(ent.fireCooldown, 0.9 + Math.random() * 0.6);
         this._syncNpcWeaponVisuals(ent);
-      } else if (ent.isArmed && d < 46) {
+      } else if (ent.isArmed && d < 42) {
+        const hasLos = this.hasUnobstructedLineOfSight(ent.x, ent.y + 1.56, ent.z, originPos.x, originPos.y - 0.2, originPos.z);
+        if (!hasLos && d > 12) {
+          ent.investigatePos = { x: originPos.x, z: originPos.z };
+          ent.investigateTimer = 7.0;
+          continue;
+        }
         if (ent.combatState !== 'hostile') ralliedDefenders++;
         ent.combatState = 'hostile';
-        ent.fireCooldown = Math.min(ent.fireCooldown, 1.05 + Math.random() * 0.75);
+        this._requestNpcDraw(ent);
+        ent.fireCooldown = Math.min(ent.fireCooldown, 0.95 + Math.random() * 0.7);
         this._syncNpcWeaponVisuals(ent);
-      } else if (!ent.isArmed && d < 36) {
+      } else if (!ent.isArmed && d < 34) {
         ent.combatState = 'fleeing';
         ent.panicTimer = 14.0;
       }
@@ -734,8 +997,8 @@ export class NpcHydrator {
     if (ralliedDefenders > 0) {
       this.onOutlawAlert?.(
         ralliedDefenders > 1
-          ? `${ralliedDefenders} armed locals drew weapons — gunfight in the streets!`
-          : `An armed local drew iron — take cover!`
+          ? `${ralliedDefenders} armed locals are drawing weapons — take cover!`
+          : `An armed local is reaching for iron — take cover!`
       );
     }
   }
@@ -758,6 +1021,9 @@ export class NpcHydrator {
     if (!so) return;
     this._standoff = null;
     this._standoffCooldown = reason === 'stood_down' ? 9.0 : 12.0;
+    if (so.isWantedConfrontation) {
+      this._wantedStandoffCooldown = reason === 'paid_bounty' || reason === 'bluffed' ? 45.0 : 16.0;
+    }
 
     const leadEnt = this.active.get(so.leadId) || null;
     const allIds = [so.leadId, ...so.backupIds];
@@ -769,9 +1035,11 @@ export class NpcHydrator {
       ent.standoffRole = null;
       if (escalate && ent.isArmed) {
         ent.combatState = 'hostile';
+        this._requestNpcDraw(ent);
         ent.fireCooldown = 0.55 + Math.random() * 0.65;
       } else if (ent.combatState === 'standoff') {
         ent.combatState = 'calm';
+        this._requestNpcHolster(ent);
         ent.rig.setAimingPose(false, false);
       }
       this._syncNpcWeaponVisuals(ent);
@@ -785,20 +1053,30 @@ export class NpcHydrator {
       );
     }
 
-    this.onStandoffEnd?.({ reason, leadEnt, backupCount: so.backupIds.size });
+    this.onStandoffEnd?.({
+      reason,
+      leadEnt,
+      backupCount: so.backupIds.size,
+      isWantedConfrontation: Boolean(so.isWantedConfrontation),
+      witnessMatch: so.witnessMatch || null
+    });
+  }
+
+  _getCurrentSettlementMeta(x, z) {
+    const settlements = this.npcSim?.macroWorld?.settlements;
+    if (!settlements) return null;
+    for (let i = 0; i < settlements.length; i++) {
+      const s = settlements[i];
+      const rad = (s.radius || 90) + 26;
+      const dx = x - s.x;
+      const dz = z - s.z;
+      if (dx * dx + dz * dz <= rad * rad) return s;
+    }
+    return null;
   }
 
   _isInSettlement(x, z) {
-    const settlements = this.npcSim?.macroWorld?.settlements;
-    if (!settlements) return false;
-    for (let i = 0; i < settlements.length; i++) {
-      const s = settlements[i];
-      const rad = (s.radius || 90) + 22;
-      const dx = x - s.x;
-      const dz = z - s.z;
-      if (dx * dx + dz * dz <= rad * rad) return true;
-    }
-    return false;
+    return Boolean(this._getCurrentSettlementMeta(x, z));
   }
 
   _isPlayerAimingAtNpc(playerPos, playerLookDir, ent, maxDist = 34) {
@@ -810,6 +1088,401 @@ export class NpcHydrator {
     if (dist < 0.5 || dist > maxDist) return false;
     const dot = (dx * playerLookDir.x + dy * playerLookDir.y + dz * playerLookDir.z) / dist;
     return dot >= 0.945; // Within ~19 deg direct aim cone
+  }
+
+  /**
+   * Reports a crime (murder, assault, holdup, horse_theft, wagon_theft) with STRICT NPC FOV + wall LOS checks.
+   * Nobody behind a wall or facing away witnesses it unless another witness calls out & makes them turn around!
+   * Living witnesses must survive & escape (or reach a Marshal/town) before the description commits to memory.
+   */
+  reportCrime({ crime = 'theft', pos = null, targetEnt = null, playerPos = null, stolenLabel = '' } = {}) {
+    if (!playerPos) return { witnessed: false, witnessCount: 0 };
+    const snap = this.getPlayerSnapshot ? this.getPlayerSnapshot() : null;
+    const vis = this.getLightingVisibility();
+    const nearSettlement = this._getCurrentSettlementMeta(playerPos.x, playerPos.z) || this.npcSim?._nearestSettlement?.(playerPos.x, playerPos.z)?.settlement || null;
+    const inTown = this._isInSettlement(playerPos.x, playerPos.z);
+
+    const witnesses = [];
+    const maxSight = crime === 'murder' || crime === 'assault' ? 38 : 30;
+    for (const ent of this.active.values()) {
+      if (ent.isDead || ent === targetEnt) continue;
+      const isOutlaw = ent.group?.kind === GROUP_KIND.OUTLAW || ent.ambushOnly;
+      if (isOutlaw) continue;
+
+      const d = Math.hypot(playerPos.x - ent.x, playerPos.z - ent.z);
+      const sawDirect = this.canNpcSeePlayer(ent, playerPos, { maxDist: maxSight, fovCos: 0.25 });
+      if (sawDirect) {
+        witnesses.push({ ent, dist: d });
+      } else if ((crime === 'murder' || crime === 'assault') && d < 24) {
+        // Heard loud gunshot nearby -> turns around to look!
+        ent.investigatePos = { x: playerPos.x, z: playerPos.z };
+        ent.investigateTimer = 6.0;
+      }
+    }
+
+    if (witnesses.length === 0) {
+      return { witnessed: false, witnessCount: 0 };
+    }
+
+    // Nearest witness shouts a callout, turning other nearby NPCs around!
+    witnesses.sort((a, b) => a.dist - b.dist);
+    const primary = witnesses[0].ent;
+    const shoutMap = {
+      horse_theft: `Stop! Someone's stealing ${stolenLabel || 'a horse'}!`,
+      wagon_theft: `Hey! Stop that wagon thief!`,
+      holdup: `Help! Armed holdup!`,
+      murder: `Murder! Somebody shot ${targetEnt?.profile?.firstName || 'someone'}!`,
+      assault: `Watch out — they're shooting folks!`,
+      theft: `Stop, thief!`
+    };
+    this.alertNearbyNpcCallout(primary, playerPos, shoutMap[crime] || 'Stop them!', 26);
+
+    const crimeBatchId = `${crime}_${Math.floor(performance.now())}`;
+    for (let i = 0; i < witnesses.length; i++) {
+      const { ent, dist } = witnesses[i];
+      const isLaw = ent.profile?.job === NPC_JOB.MARSHAL || ent.group?.kind === GROUP_KIND.MARSHAL;
+      const isHeldUpVictim = ent.combatState === 'held_up';
+      const draft = {
+        batchId: crimeBatchId,
+        crime,
+        settlementId: nearSettlement?.id || null,
+        locationName: nearSettlement?.name || 'the Frontier',
+        groupId: ent.group?.id ?? -1,
+        x: pos?.x ?? playerPos.x,
+        z: pos?.z ?? playerPos.z,
+        playerVisible: snap,
+        distance: dist,
+        visibility: vis,
+        escapeTimer: isLaw ? 2.2 : (inTown ? 4.2 : 9.5),
+        originX: ent.x,
+        originZ: ent.z,
+        committed: false
+      };
+
+      // Don't downgrade a higher-severity witnessed crime already being carried
+      if (!ent.witnessingCrime || ent.witnessingCrime.crime === 'brandishing') {
+        ent.witnessingCrime = draft;
+      }
+
+      if (!isHeldUpVictim) {
+        if (isLaw && ent.isArmed) {
+          ent.combatState = 'hostile';
+          this._requestNpcDraw(ent);
+          ent.fireCooldown = Math.min(ent.fireCooldown || 1.1, 0.85);
+        } else if (crime === 'horse_theft' || crime === 'wagon_theft' || crime === 'theft') {
+          if (ent.isArmed && (ent.profile?.job === NPC_JOB.STABLEHAND || ent.profile?.job === NPC_JOB.CARAVAN_GUARD || dist < 14)) {
+            ent.combatState = 'hostile';
+            this._requestNpcDraw(ent);
+            ent.fireCooldown = 1.0 + Math.random() * 0.5;
+          } else {
+            ent.combatState = 'witness_fleeing';
+            ent.panicTimer = 14.0;
+          }
+        } else if (!ent.isArmed) {
+          ent.combatState = 'witness_fleeing';
+          ent.panicTimer = 16.0;
+        }
+      }
+    }
+
+    const nowSec = performance.now() * 0.001;
+    if (nowSec - this._lastWitnessToastSec > 2.2) {
+      this._lastWitnessToastSec = nowSec;
+      this.onWitnessAlert?.(
+        `Witnessed (${witnesses.length})! ${inTown ? 'Stop them before word reaches the Marshal!' : 'A witness is fleeing to report your description!'}`
+      );
+    }
+
+    return { witnessed: true, witnessCount: witnesses.length };
+  }
+
+  _commitWitnessReport(ent) {
+    const wc = ent?.witnessingCrime;
+    if (!wc || wc.committed) return;
+    wc.committed = true;
+
+    // Prevent duplicate reports for the same crime batch from multiple fleeing witnesses
+    for (const other of this.active.values()) {
+      if (other.witnessingCrime && other.witnessingCrime.batchId === wc.batchId) {
+        other.witnessingCrime.committed = true;
+      }
+    }
+
+    if (!this.npcMemory?.recordWitnessCrime) return;
+    const report = this.npcMemory.recordWitnessCrime(ent.id, {
+      settlementId: wc.settlementId,
+      locationName: wc.locationName,
+      groupId: wc.groupId,
+      x: wc.x,
+      z: wc.z,
+      playerVisible: wc.playerVisible,
+      crime: wc.crime,
+      distance: wc.distance,
+      visibility: wc.visibility,
+      nowSec: performance.now() * 0.001,
+      simDay: this.npcSim?.simDays || 1.0
+    });
+    if (report) {
+      this.onOutlawAlert?.(
+        `Witness reported ${report.crimeLabel} in ${report.locationName}: "${report.description}"`
+      );
+    }
+  }
+
+  /**
+   * Returns count of nearby non-hostile NPCs who can be held up right now if the player calls a holdup ([C]).
+   */
+  getNearbyHoldupCount(playerPos, playerLookDir = null) {
+    if (!playerPos) return 0;
+    let count = 0;
+    for (const ent of this.active.values()) {
+      if (ent.isDead || ent.combatState === 'hostile' || ent.combatState === 'held_up') continue;
+      const isOutlaw = ent.group?.kind === GROUP_KIND.OUTLAW || ent.ambushOnly;
+      if (isOutlaw) continue;
+      const d = Math.hypot(playerPos.x - ent.x, playerPos.z - ent.z);
+      if (d > 14.0) continue;
+      if (!this.hasUnobstructedLineOfSight(playerPos.x, playerPos.y - 0.15, playerPos.z, ent.x, ent.y + 1.4, ent.z)) {
+        continue;
+      }
+      if (playerLookDir && d > 4.5) {
+        const dx = ent.x - playerPos.x;
+        const dz = ent.z - playerPos.z;
+        const dot = (dx * playerLookDir.x + dz * playerLookDir.z) / Math.max(0.001, d);
+        if (dot < 0.25) continue;
+      }
+      count++;
+    }
+    return count;
+  }
+
+  /**
+   * Player calls a live Holdup ([C]) while holding a firearm!
+   * Makes nearby NPCs freeze & put their hands up nervously instead of instant-drawing,
+   * because the player already has the drop on them and could shoot instantly.
+   */
+  triggerPlayerHoldup(playerPos, playerLookDir = null, { isAiming = false, weaponId = 'revolver_colt' } = {}) {
+    if (!playerPos) return { ok: false };
+    const snap = this.getPlayerSnapshot ? this.getPlayerSnapshot() : null;
+    const vis = this.getLightingVisibility();
+    const nearSettlement = this._getCurrentSettlementMeta(playerPos.x, playerPos.z) || this.npcSim?._nearestSettlement?.(playerPos.x, playerPos.z)?.settlement || null;
+    const inTown = this._isInSettlement(playerPos.x, playerPos.z);
+
+    const victims = [];
+    for (const ent of this.active.values()) {
+      if (ent.isDead || ent.combatState === 'hostile') continue;
+      const isOutlaw = ent.group?.kind === GROUP_KIND.OUTLAW || ent.ambushOnly;
+      if (isOutlaw) continue;
+      const d = Math.hypot(playerPos.x - ent.x, playerPos.z - ent.z);
+      if (d > 14.5) continue;
+      if (!this.hasUnobstructedLineOfSight(playerPos.x, playerPos.y - 0.15, playerPos.z, ent.x, ent.y + 1.4, ent.z)) {
+        continue;
+      }
+      // Must be roughly in front of the player (or very close within 5m)
+      if (playerLookDir && d > 5.0) {
+        const dx = ent.x - playerPos.x;
+        const dz = ent.z - playerPos.z;
+        const dot = (dx * playerLookDir.x + dz * playerLookDir.z) / Math.max(0.001, d);
+        if (dot < 0.2) continue;
+      }
+      victims.push({ ent, dist: d });
+    }
+
+    if (victims.length === 0) {
+      return { ok: false, reason: 'No one in sight close enough to hold up.' };
+    }
+
+    // Cancel any polite gun-warning standoff if you seize the initiative and hold them up!
+    if (this._standoff && !this._standoff.isWantedConfrontation) {
+      this._standoff = null;
+      this._standoffCooldown = 5.0;
+      this.onStandoffEnd?.({ reason: 'holdup_seized', leadEnt: null, backupCount: 0 });
+    }
+
+    const batchId = `holdup_${Math.floor(performance.now())}`;
+    let frozeCount = 0;
+    let resistedCount = 0;
+
+    for (let i = 0; i < victims.length; i++) {
+      const { ent, dist } = victims[i];
+      const reg = this.npcSim?.registry;
+      const nerve = reg && ent.id < reg.poolSize ? reg.nerve[ent.id] : 50;
+      const isLaw = ent.profile?.job === NPC_JOB.MARSHAL || ent.group?.kind === GROUP_KIND.MARSHAL;
+
+      // Only an already-drawn Marshal/gunfighter at range (>8m) dares resist immediately;
+      // holstered NPCs know you have the drop on them and freeze nervously with hands up!
+      const alreadyDrawn = ent.drawState === 'ready';
+      const refuses = alreadyDrawn && isLaw && dist > 7.5 && nerve >= 72 && !isAiming;
+      if (refuses) {
+        ent.combatState = 'hostile';
+        ent.fireCooldown = 0.7;
+        resistedCount++;
+        continue;
+      }
+
+      ent.combatState = 'held_up';
+      ent.standoffRole = null;
+      ent.heldUpTimer = 0;
+      ent.heldUpNerve = 0;
+      ent.heldUpRobbed = false;
+      this._requestNpcHolster(ent);
+      ent.rig.setAimingPose(false, false);
+      ent.rig.setHandsUpPose(true, 0.78);
+      ent.activityLabel = 'Hands up! (Held up — Press [E] to demand)';
+
+      // Victim observes you (respecting mask & lighting!) and will report if they escape alive later!
+      ent.witnessingCrime = {
+        batchId,
+        crime: 'holdup',
+        settlementId: nearSettlement?.id || null,
+        locationName: nearSettlement?.name || 'the Frontier',
+        groupId: ent.group?.id ?? -1,
+        x: playerPos.x,
+        z: playerPos.z,
+        playerVisible: snap,
+        distance: dist,
+        visibility: vis,
+        escapeTimer: inTown ? 4.5 : 9.0,
+        originX: ent.x,
+        originZ: ent.z,
+        committed: false
+      };
+      frozeCount++;
+    }
+
+    // Any OTHER NPCs nearby who happen to have FOV + LOS on the holdup notice it and react!
+    for (const other of this.active.values()) {
+      if (other.isDead || other.combatState === 'held_up' || other.combatState === 'hostile') continue;
+      const isOutlaw = other.group?.kind === GROUP_KIND.OUTLAW || other.ambushOnly;
+      if (isOutlaw) continue;
+      if (this.canNpcSeePlayer(other, playerPos, { maxDist: 28, fovCos: 0.25 })) {
+        this.alertNearbyNpcCallout(other, playerPos, 'Holdup! Somebody get the Marshal!', 24);
+        other.witnessingCrime = {
+          batchId,
+          crime: 'holdup',
+          settlementId: nearSettlement?.id || null,
+          locationName: nearSettlement?.name || 'the Frontier',
+          groupId: other.group?.id ?? -1,
+          x: playerPos.x,
+          z: playerPos.z,
+          playerVisible: snap,
+          distance: Math.hypot(playerPos.x - other.x, playerPos.z - other.z),
+          visibility: vis,
+          escapeTimer: inTown ? 3.8 : 8.5,
+          originX: other.x,
+          originZ: other.z,
+          committed: false
+        };
+        if (other.isArmed && (other.profile?.job === NPC_JOB.MARSHAL || other.group?.kind === GROUP_KIND.MARSHAL)) {
+          other.combatState = 'hostile';
+          this._requestNpcDraw(other);
+        } else if (!other.isArmed) {
+          other.combatState = 'witness_fleeing';
+          other.panicTimer = 14.0;
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      frozeCount,
+      resistedCount,
+      message:
+        frozeCount > 0
+          ? `Holdup called! ${frozeCount} froze with hands up — keep your gun trained on them or press [E] to rob!`
+          : 'The lawman refused to freeze — take cover!'
+    };
+  }
+
+  /**
+   * Periodic check (~1.2 Hz): Town Marshals & roaming Marshal Posses inspect visible passersby
+   * against witness descriptions that have physically reached their town/posse!
+   */
+  _updateMarshalRecognition(dt, playerPos) {
+    if (this._wantedStandoffCooldown > 0) {
+      this._wantedStandoffCooldown = Math.max(0, this._wantedStandoffCooldown - dt);
+    }
+    this._marshalScanAccum += dt;
+    if (this._marshalScanAccum < 0.85) return;
+    this._marshalScanAccum = 0;
+
+    if (this._standoff || this._wantedStandoffCooldown > 0 || !this.npcMemory || !this.getPlayerSnapshot) return;
+    // Skip if already in active gunfight
+    for (const ent of this.active.values()) {
+      if (!ent.isDead && ent.combatState === 'hostile' && Math.hypot(playerPos.x - ent.x, playerPos.z - ent.z) < 48) {
+        return;
+      }
+    }
+
+    const snap = this.getPlayerSnapshot();
+    const simDays = this.npcSim?.simDays || 1.0;
+
+    for (const ent of this.active.values()) {
+      if (ent.isDead || ent.combatState !== 'calm') continue;
+      const isMarshal = ent.profile?.job === NPC_JOB.MARSHAL || ent.group?.kind === GROUP_KIND.MARSHAL;
+      if (!isMarshal) continue;
+
+      const d = Math.hypot(playerPos.x - ent.x, playerPos.z - ent.z);
+      if (d > 24) continue;
+      if (!this.canNpcSeePlayer(ent, playerPos, { maxDist: 24, fovCos: 0.30 })) continue;
+
+      const settlementId = ent.locationMeta?.id || null;
+      const locationName = ent.locationMeta?.name || ent.group?.name || null;
+      const groupId = ent.group?.id ?? -1;
+      const match = this.npcMemory.evaluateWitnessMatch({
+        settlementId,
+        locationName,
+        groupId,
+        playerVisible: snap,
+        simDays
+      });
+      if (!match) continue;
+      if (match.tier === 'vague') continue;
+      if (match.tier === 'probable' && d > 13.5) continue;
+
+      // Marshal recognized you from a carried/local witness description -> Wanted Confrontation Standoff!
+      const backupIds = new Set();
+      const backupEnts = [];
+      for (const other of this.active.values()) {
+        if (other.isDead || !other.isArmed || other.id === ent.id || other.combatState !== 'calm') continue;
+        if (other.group?.kind === GROUP_KIND.OUTLAW || other.ambushOnly) continue;
+        const od = Math.hypot(other.x - ent.x, other.z - ent.z);
+        if (od < 22 && (other.profile?.job === NPC_JOB.MARSHAL || other.group === ent.group || backupIds.size < 1)) {
+          other.combatState = 'standoff';
+          other.standoffRole = 'backup';
+          other.standoffFlankAngle = (backupIds.size % 2 === 0 ? 1 : -1) * 0.55;
+          this._requestNpcDraw(other);
+          backupIds.add(other.id);
+          backupEnts.push(other);
+        }
+      }
+
+      ent.combatState = 'standoff';
+      ent.standoffRole = 'lead';
+      this._requestNpcDraw(ent);
+
+      const bounty = this.npcMemory.getActiveBountyAt({ settlementId, locationName, groupId, simDays });
+      const maxPatience = 15.0;
+      this._standoff = {
+        leadId: ent.id,
+        backupIds,
+        patience: maxPatience,
+        maxPatience,
+        wasAimed: false,
+        isWantedConfrontation: true,
+        witnessMatch: match,
+        bounty
+      };
+      this.onStandoffStart?.({
+        leadEnt: ent,
+        backupEnts,
+        patience: maxPatience,
+        maxPatience,
+        isWantedConfrontation: true,
+        witnessMatch: match,
+        bounty
+      });
+      return;
+    }
   }
 
   _updateStandoff(
@@ -828,27 +1501,27 @@ export class NpcHydrator {
 
     const inTown = this._isInSettlement(playerPos.x, playerPos.z);
 
-    // 1. Update an active standoff
+    // 1. Update an active standoff (either Gun Warning OR Marshal Wanted Confrontation!)
     if (this._standoff) {
       const so = this._standoff;
       const leadEnt = this.active.get(so.leadId);
       if (!leadEnt || leadEnt.isDead) {
-        this.resolveStandoff(so.backupIds.size > 0 && playerWeaponArmed ? 'escalated' : 'lost_lead');
+        this.resolveStandoff(so.backupIds.size > 0 && (playerWeaponArmed || so.isWantedConfrontation) ? 'escalated' : 'lost_lead');
         return;
       }
 
-      if (!playerWeaponArmed) {
+      if (!so.isWantedConfrontation && !playerWeaponArmed) {
         this.resolveStandoff('stood_down');
         return;
       }
 
       const distLead = Math.hypot(playerPos.x - leadEnt.x, playerPos.z - leadEnt.z);
       if (distLead > 36) {
-        this.resolveStandoff('retreated');
+        this.resolveStandoff(so.isWantedConfrontation ? 'escalated' : 'retreated');
         return;
       }
 
-      // Recruit any newly nearby armed non-outlaws as backup defenders!
+      // Recruit newly nearby armed non-outlaws who can actually SEE the standoff!
       for (const ent of this.active.values()) {
         if (ent.isDead || !ent.isArmed || ent.id === so.leadId || so.backupIds.has(ent.id)) continue;
         if (ent.combatState !== 'calm') continue;
@@ -857,25 +1530,26 @@ export class NpcHydrator {
         if (activeCaravanGroupId !== -1 && ent.group?.id === activeCaravanGroupId && !this._isPlayerAimingAtNpc(playerPos, playerLookDir, ent)) {
           continue;
         }
-        const d = Math.hypot(playerPos.x - ent.x, playerPos.z - ent.z);
-        if (d < 26) {
+        if (this.canNpcSeePlayer(ent, playerPos, { maxDist: 26, fovCos: 0.15 })) {
           ent.combatState = 'standoff';
           ent.standoffRole = 'backup';
           const slot = so.backupIds.size + 1;
           ent.standoffFlankAngle = (slot % 2 === 0 ? 1 : -1) * (0.48 + Math.floor(slot / 2) * 0.35);
+          this._requestNpcDraw(ent);
           so.backupIds.add(ent.id);
           this._syncNpcWeaponVisuals(ent);
         }
       }
 
       const aimingAtLead = playerWeaponAiming && this._isPlayerAimingAtNpc(playerPos, playerLookDir, leadEnt);
-      const drainRate = aimingAtLead ? 2.45 : (playerWeaponAiming ? 1.8 : (distLead < 5.5 ? 1.15 : 0.72));
+      const drainRate = aimingAtLead ? 2.45 : (playerWeaponAiming ? 1.8 : (so.isWantedConfrontation ? 0.55 : (distLead < 5.5 ? 1.15 : 0.72)));
       so.patience = Math.max(0, so.patience - dt * drainRate);
       this.onStandoffUpdate?.({
         leadEnt,
         backupCount: so.backupIds.size,
         patience: so.patience,
-        maxPatience: so.maxPatience
+        maxPatience: so.maxPatience,
+        isWantedConfrontation: Boolean(so.isWantedConfrontation)
       });
 
       if (so.patience <= 0) {
@@ -884,20 +1558,19 @@ export class NpcHydrator {
       return;
     }
 
-    // 2. Context-aware NPC reaction to player firearms:
-    // - In TOWN: carrying an unholstered gun prompts marshals/armed locals to tell you to holster it.
-    // - In WILDERNESS: relaxed carry is completely normal! NPCs only react as a threat when you AIM directly at them.
+    // 2. Context-aware NPC reaction to player firearms (STRICTLY gated by FOV + unobstructed wall LOS!)
+    // - Behind an NPC's back or behind a building wall, they CANNOT see your gun unless someone else spots it & calls out!
     if (!playerWeaponArmed || this._standoffCooldown > 0) return;
 
-    // Don't start a polite standoff if a gunfight is already raging right next to the player
+    // Don't start a polite standoff if a gunfight is raging or a live holdup is already in progress nearby
     for (const ent of this.active.values()) {
-      if (!ent.isDead && ent.combatState === 'hostile') {
+      if (!ent.isDead && (ent.combatState === 'hostile' || ent.combatState === 'held_up')) {
         const d = Math.hypot(playerPos.x - ent.x, playerPos.z - ent.z);
-        if (d < 48) return;
+        if (d < 42) return;
       }
     }
 
-    // Check if player is actively aiming directly at any non-outlaw NPC!
+    // Check if player is actively aiming directly at any non-outlaw NPC who can actually SEE them!
     let aimedAtEnt = null;
     if (playerWeaponAiming && playerLookDir) {
       let bestAimDist = Infinity;
@@ -905,7 +1578,10 @@ export class NpcHydrator {
         if (ent.isDead || ent.combatState !== 'calm') continue;
         const isOutlaw = ent.group?.kind === GROUP_KIND.OUTLAW || ent.ambushOnly;
         if (isOutlaw) continue;
-        if (this._isPlayerAimingAtNpc(playerPos, playerLookDir, ent, 32)) {
+        if (
+          this._isPlayerAimingAtNpc(playerPos, playerLookDir, ent, 32) &&
+          this.canNpcSeePlayer(ent, playerPos, { maxDist: 32, fovCos: 0.25 })
+        ) {
           const d = Math.hypot(playerPos.x - ent.x, playerPos.z - ent.z);
           if (d < bestAimDist) {
             bestAimDist = d;
@@ -920,10 +1596,21 @@ export class NpcHydrator {
       return;
     }
 
-    // If the player is actively aiming directly at an unarmed civilian, that civilian panics/flees!
+    // Check if an unarmed civilian spotted the player's gun in town (can shout & alert nearby guards!)
+    let civilianSpotter = null;
     if (aimedAtEnt && !aimedAtEnt.isArmed) {
+      civilianSpotter = aimedAtEnt;
       aimedAtEnt.combatState = 'fleeing';
       aimedAtEnt.panicTimer = 9.5;
+      this.alertNearbyNpcCallout(aimedAtEnt, playerPos, 'Watch out! They pointed a gun at me!', 22);
+    } else if (inTown) {
+      for (const ent of this.active.values()) {
+        if (ent.isDead || ent.isArmed || ent.combatState !== 'calm') continue;
+        if (this.canNpcSeePlayer(ent, playerPos, { maxDist: 17, fovCos: 0.30 })) {
+          civilianSpotter = ent;
+          break;
+        }
+      }
     }
 
     const triggerRadius = aimedAtEnt ? 28 : 19;
@@ -935,12 +1622,14 @@ export class NpcHydrator {
       if (ent.isDead || !ent.isArmed || ent.combatState !== 'calm') continue;
       const isOutlaw = ent.group?.kind === GROUP_KIND.OUTLAW || ent.ambushOnly;
       if (isOutlaw) continue;
-      // Allied caravan members don't challenge their own guard unless aimed directly at!
       if (activeCaravanGroupId !== -1 && ent.group?.id === activeCaravanGroupId && ent !== aimedAtEnt) {
         continue;
       }
+      // STRICT VISION CHECK: behind their back or through walls they do NOT see your weapon!
+      if (!this.canNpcSeePlayer(ent, playerPos, { maxDist: 28, fovCos: 0.28 })) {
+        continue;
+      }
       const d = Math.hypot(playerPos.x - ent.x, playerPos.z - ent.z);
-      if (d > 28) continue;
 
       armedCandidates.push({ ent, dist: d });
       if (d <= triggerRadius) {
@@ -958,7 +1647,21 @@ export class NpcHydrator {
       }
     }
 
-    if (!bestLead) return;
+    // If ONLY an unarmed civilian saw your gun in town, they call out so nearby guards turn around!
+    if (!bestLead) {
+      if (civilianSpotter && inTown) {
+        this.alertNearbyNpcCallout(civilianSpotter, playerPos, 'Hey! Someone is carrying iron on the street!', 22);
+      }
+      return;
+    }
+
+    // Lead calls out so nearby townsfolk/guards turn toward the threat!
+    this.alertNearbyNpcCallout(
+      bestLead,
+      playerPos,
+      aimedAtEnt ? 'Drop that iron! Hands off the trigger!' : 'Hold on — put that gun away in town!',
+      22
+    );
 
     const backupIds = new Set();
     const backupEnts = [];
@@ -966,23 +1669,22 @@ export class NpcHydrator {
     for (let i = 0; i < armedCandidates.length; i++) {
       const { ent } = armedCandidates[i];
       if (ent.id === bestLead.id) continue;
-      // In town without active aiming, keep it polite: only Marshals or very close armed locals back up the warning
       if (!aimedAtEnt && inTown && flankIdx >= 2) continue;
       ent.combatState = 'standoff';
       ent.standoffRole = 'backup';
       flankIdx++;
       ent.standoffFlankAngle = (flankIdx % 2 === 0 ? 1 : -1) * (0.48 + Math.floor(flankIdx / 2) * 0.35);
+      this._requestNpcDraw(ent);
       this._syncNpcWeaponVisuals(ent);
       backupIds.add(ent.id);
       backupEnts.push(ent);
     }
 
-    // Unarmed civilians only scatter in panic if the player actually aimed a weapon at someone!
+    // Unarmed civilians who actually see you aiming scatter in panic
     if (aimedAtEnt) {
       for (const ent of this.active.values()) {
         if (ent.isDead || ent.isArmed || ent.combatState !== 'calm') continue;
-        const d = Math.hypot(playerPos.x - ent.x, playerPos.z - ent.z);
-        if (d < 18) {
+        if (this.canNpcSeePlayer(ent, playerPos, { maxDist: 18, fovCos: 0.15 })) {
           ent.combatState = 'fleeing';
           ent.panicTimer = 8.5;
         }
@@ -991,6 +1693,7 @@ export class NpcHydrator {
 
     bestLead.combatState = 'standoff';
     bestLead.standoffRole = 'lead';
+    this._requestNpcDraw(bestLead);
     this._syncNpcWeaponVisuals(bestLead);
 
     const maxPatience = aimedAtEnt ? 8.5 : 13.5;
@@ -1022,6 +1725,7 @@ export class NpcHydrator {
         ent.weaponGear = this._attachNpcWeaponGear(ent.rig, ent.weaponId);
       }
       ent.combatState = 'hostile';
+      this._requestNpcDraw(ent);
       ent.fireCooldown = Math.min(ent.fireCooldown || 1.2, 0.9);
       this._syncNpcWeaponVisuals(ent);
       if (this._talkingNpcId === npcId) {
@@ -1034,13 +1738,16 @@ export class NpcHydrator {
         const d = Math.hypot(other.x - ent.x, other.z - ent.z);
         if (other.isArmed && ((ent.group && other.group === ent.group) || d < 24)) {
           other.combatState = 'hostile';
+          this._requestNpcDraw(other);
           this._syncNpcWeaponVisuals(other);
         }
       }
-      this.onOutlawAlert?.(`${ent.profile?.fullName || 'Armed local'} drew iron — take cover!`);
+      this.onOutlawAlert?.(`${ent.profile?.fullName || 'Armed local'} is reaching for iron — take cover!`);
     } else if (action === 'flee') {
-      ent.combatState = 'fleeing';
+      ent.combatState = ent.witnessingCrime ? 'witness_fleeing' : 'fleeing';
       ent.panicTimer = 18.0;
+      this._requestNpcHolster(ent);
+      ent.rig.setHandsUpPose(false);
       this._syncNpcWeaponVisuals(ent);
       if (this._talkingNpcId === npcId) {
         this._talkingNpcId = -1;
@@ -1052,7 +1759,9 @@ export class NpcHydrator {
     } else if (action === 'calm') {
       ent.combatState = 'calm';
       ent.panicTimer = 0;
+      this._requestNpcHolster(ent);
       ent.rig.setAimingPose(false, false);
+      ent.rig.setHandsUpPose(false);
       this._syncNpcWeaponVisuals(ent);
     }
   }
@@ -1135,6 +1844,16 @@ export class NpcHydrator {
         isArmed: true,
         weaponId: weapons[i],
         weaponGear,
+        drawState: 'drawing',
+        drawProgress: 0.1,
+        drawDuration: weapons[i] === 'revolver_colt' ? 0.56 : 0.78,
+        wasHostileFirst: true,
+        heldUpTimer: 0,
+        heldUpNerve: 0,
+        heldUpRobbed: false,
+        witnessingCrime: null,
+        investigatePos: null,
+        investigateTimer: 0,
         standoffRole: null,
         standoffFlankAngle: 0,
         outlawWarned: true,
@@ -1188,6 +1907,16 @@ export class NpcHydrator {
       }
     }
     return best;
+  }
+
+  getActiveFleeingWitnessCount() {
+    let n = 0;
+    for (const ent of this.active.values()) {
+      if (!ent.isDead && ent.witnessingCrime && !ent.witnessingCrime.committed && ent.combatState !== 'held_up') {
+        n++;
+      }
+    }
+    return n;
   }
 
   /**
@@ -1288,6 +2017,7 @@ export class NpcHydrator {
     } = {}
   ) {
     const clampedDt = Math.min(dt, 0.05);
+    if (this._calloutCooldown > 0) this._calloutCooldown = Math.max(0, this._calloutCooldown - clampedDt);
 
     if (this._talkingTimer > 0) {
       this._talkingTimer -= clampedDt;
@@ -1301,13 +2031,14 @@ export class NpcHydrator {
       this._refreshDesiredRoster(playerPos, timeHours);
     }
 
-    // 1b. Town & trail standoff coordinator (checks armed NPCs reacting to player's drawn weapon)
+    // 1b. Town & trail standoff coordinator + Marshal wanted recognition!
     this._updateStandoff(clampedDt, playerPos, {
       playerWeaponArmed,
       playerWeaponAiming,
       playerLookDir,
       activeCaravanGroupId
     });
+    this._updateMarshalRecognition(clampedDt, playerPos);
 
     // 2. Staggered spawn budget: strictly 1 new rig per frame -> ZERO frame freeze!
     this._hydrateOneFromQueue();
@@ -1414,18 +2145,38 @@ export class NpcHydrator {
       const prevYaw = ent.yaw;
       const distToPlayer = Math.hypot(playerPos.x - ent.x, playerPos.z - ent.z);
 
-      // Tick NPC muzzle flash timer & sync visible holstered / drawn 3D firearm
+      // Tick NPC muzzle flash timer & realistic weapon draw/holster animation progress!
       if (ent.muzzleFlashTimer > 0) {
         ent.muzzleFlashTimer = Math.max(0, ent.muzzleFlashTimer - clampedDt);
       }
+      this._tickNpcDraw(ent, clampedDt);
 
-      // Wild Outlaw Bands spot & challenge approaching travelers on the frontier!
-      if (ent.group?.kind === GROUP_KIND.OUTLAW && ent.combatState === 'calm' && distToPlayer < 36) {
+      // Tick witness report countdown when witness is fleeing or a Marshal already spotted the crime!
+      if (ent.witnessingCrime && !ent.witnessingCrime.committed) {
+        const wc = ent.witnessingCrime;
+        if (ent.combatState !== 'held_up') {
+          wc.escapeTimer -= clampedDt;
+          const escapedFar = Math.hypot(ent.x - playerPos.x, ent.z - playerPos.z) > 48;
+          if (wc.escapeTimer <= 0 || escapedFar) {
+            this._commitWitnessReport(ent);
+          }
+        }
+      }
+
+      // Wild Outlaw Bands spot & challenge approaching travelers (respecting LOS!)
+      if (
+        ent.group?.kind === GROUP_KIND.OUTLAW &&
+        ent.combatState === 'calm' &&
+        distToPlayer < 36 &&
+        this.canNpcSeePlayer(ent, playerPos, { maxDist: 36, fovCos: 0.15 })
+      ) {
+        ent.wasHostileFirst = true;
         ent.combatState = 'hostile';
-        ent.fireCooldown = 1.8 + Math.random() * 0.8;
+        this._requestNpcDraw(ent);
+        ent.fireCooldown = 1.6 + Math.random() * 0.8;
         if (!ent.outlawWarned) {
           ent.outlawWarned = true;
-          this.onOutlawAlert?.(`${ent.group.name} spotted you! Take cover or draw a weapon!`);
+          this.onOutlawAlert?.(`${ent.group.name} spotted you and is drawing iron! Take cover!`);
         }
       }
 
@@ -1433,12 +2184,63 @@ export class NpcHydrator {
       let isSittingGround = false;
       let lookYawOffset = 0;
 
-      if (ent.combatState === 'standoff') {
+      // Apply live draw / holster / hands-up poses cleanly every frame
+      const isDrawingOrHolstering = ent.isArmed && (ent.drawState === 'drawing' || ent.drawState === 'holstering');
+      const drawSrc = ent.weaponId === 'revolver_colt' ? 'holster' : 'sling';
+      ent.rig.setDrawPose(
+        isDrawingOrHolstering,
+        ent.drawProgress || 0,
+        drawSrc,
+        ent.weaponId !== 'revolver_colt',
+        'right'
+      );
+      ent.rig.setHandsUpPose(ent.combatState === 'held_up', 0.78);
+
+      if (ent.combatState === 'held_up') {
+        // --- HELD UP AT GUNPOINT (Nervous freeze with hands raised; does NOT instant-draw!) ---
+        const toPlayerYaw = Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z);
+        ent.yaw += shortestAngleDelta(ent.yaw, toPlayerYaw) * Math.min(1, clampedDt * 8.0);
+        ent.speed = THREE.MathUtils.lerp(ent.speed, 0, Math.min(1, clampedDt * 8.0));
+        ent.rig.setAimingPose(false, false);
+        ent.heldUpTimer += clampedDt;
+        ent.activityLabel = ent.heldUpRobbed ? 'Hands up (Robbed · terrified)' : 'Hands up! ([E] Demand / Rob)';
+
+        const playerAimingAtMe =
+          playerWeaponArmed &&
+          (this._isPlayerAimingAtNpc(playerPos, playerLookDir, ent, 16) || distToPlayer < 6.0);
+        const reg = this.npcSim?.registry;
+        const nerve = reg && ent.id < reg.poolSize ? reg.nerve[ent.id] : 50;
+
+        // If player holsters or walks far away, victim breaks free and runs to report the holdup!
+        if (!playerWeaponArmed || distToPlayer > 17.5) {
+          ent.combatState = ent.witnessingCrime ? 'witness_fleeing' : 'fleeing';
+          ent.panicTimer = 14.0;
+          ent.rig.setHandsUpPose(false);
+        } else if (ent.isArmed && !playerAimingAtMe && nerve >= 56) {
+          // Player looked away or lowered gun from an armed, high-nerve victim -> builds nerve to try a draw!
+          const buildRate = playerWeaponAiming ? 0.18 : 0.34;
+          ent.heldUpNerve += clampedDt * buildRate * (nerve / 65);
+          if (ent.heldUpNerve >= 1.0) {
+            ent.combatState = 'hostile';
+            ent.rig.setHandsUpPose(false);
+            this._requestNpcDraw(ent); // Visible draw delay so player can spot their hand moving & shoot first!
+            ent.fireCooldown = 0.55;
+            this.onOutlawAlert?.(`${ent.profile?.fullName || 'Captive'} is making a break for their gun!`);
+          }
+        } else if (playerAimingAtMe) {
+          // Keeping gun trained on them suppresses their nerve to draw!
+          ent.heldUpNerve = Math.max(0, ent.heldUpNerve - clampedDt * 0.45);
+        }
+        ent.y = this.getSupportHeight(ent.x, ent.z, ent.y + 0.55);
+      } else if (ent.combatState === 'standoff') {
         // --- ARMED STANDOFF STANCE (Lead faces player; armed backups fan out to flank!) ---
         const toPlayerYaw = Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z);
         ent.yaw += shortestAngleDelta(ent.yaw, toPlayerYaw) * Math.min(1, clampedDt * 8.0);
-        ent.rig.setAimingPose(true, ent.weaponId !== 'revolver_colt');
-        ent.activityLabel = ent.standoffRole === 'lead' ? 'Holding you at gunpoint' : 'Backing up standoff';
+        ent.rig.setAimingPose(ent.drawState === 'ready', ent.weaponId !== 'revolver_colt');
+        ent.activityLabel =
+          ent.drawState === 'drawing'
+            ? 'Drawing firearm...'
+            : (ent.standoffRole === 'lead' ? 'Holding you at gunpoint' : 'Backing up standoff');
 
         let moveX = 0;
         let moveZ = 0;
@@ -1457,7 +2259,6 @@ export class NpcHydrator {
             wantSpd = Math.min(2.1, gd * 0.65);
           }
         } else if (distToPlayer < 6.5) {
-          // Lead steps back slightly to keep safe standoff distance
           moveX = -Math.sin(toPlayerYaw);
           moveZ = -Math.cos(toPlayerYaw);
           wantSpd = 1.5;
@@ -1469,12 +2270,14 @@ export class NpcHydrator {
         if (!this.collidesHorizontal(ent.x, ent.y + 1.65, ent.z + sz, 0.36, ent.x, ent.z, null)) ent.z += sz;
         ent.y = this.getSupportHeight(ent.x, ent.z, ent.y + 0.55);
       } else if (ent.combatState === 'hostile') {
-        // --- HOSTILE GUNFIGHTER AI (Face player, strafe/hold range, aim & shoot!) ---
+        // --- HOSTILE GUNFIGHTER AI (Must complete visible draw before shooting!) ---
         const toPlayerYaw = Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z);
         ent.yaw += shortestAngleDelta(ent.yaw, toPlayerYaw) * Math.min(1, clampedDt * 8.5);
-        ent.rig.setAimingPose(true, ent.weaponId !== 'revolver_colt');
+        if (ent.isArmed && ent.drawState === 'holstered') this._requestNpcDraw(ent);
+        const readyToFire = !ent.isArmed || ent.drawState === 'ready';
+        ent.rig.setAimingPose(readyToFire, ent.weaponId !== 'revolver_colt');
         const wLabel = ent.weaponId === 'carbine_rifle' ? 'Rifle' : (ent.weaponId === 'coach_shotgun' ? 'Shotgun' : 'Revolver');
-        ent.activityLabel = `In Gunfight (${wLabel})`;
+        ent.activityLabel = readyToFire ? `In Gunfight (${wLabel})` : `Drawing ${wLabel}...`;
 
         // Strafe or close to optimal fighting range (16m..34m)
         let moveDirX = 0;
@@ -1489,7 +2292,6 @@ export class NpcHydrator {
           moveDirZ = -Math.cos(toPlayerYaw);
           targetSpd = 2.6;
         } else {
-          // Subtle lateral strafe behind cover
           const strafeSign = (Math.floor(performance.now() * 0.0004 + ent.id) % 2 === 0) ? 1 : -1;
           moveDirX = Math.cos(toPlayerYaw) * strafeSign;
           moveDirZ = -Math.sin(toPlayerYaw) * strafeSign;
@@ -1502,41 +2304,62 @@ export class NpcHydrator {
         if (!this.collidesHorizontal(ent.x, ent.y + 1.65, ent.z + sz, 0.36, ent.x, ent.z, null)) ent.z += sz;
         ent.y = this.getSupportHeight(ent.x, ent.z, ent.y + 0.55);
 
-        ent.fireCooldown -= clampedDt;
-        if (ent.fireCooldown <= 0 && distToPlayer < 72) {
-          ent.fireCooldown = 1.65 + Math.random() * 1.35;
-          ent.muzzleFlashTimer = 0.085;
-          const shooterPos = this._tmpA.set(ent.x, ent.y + 1.48, ent.z);
-          this.onNpcFireShot?.({
-            shooterPos: shooterPos.clone(),
-            shooterName: ent.profile.fullName,
-            targetPos: playerPos.clone(),
-            weaponId: ent.weaponId || 'revolver_colt',
-            accuracy: ent.weaponId === 'carbine_rifle' ? 0.44 : 0.38
-          });
+        if (readyToFire) {
+          ent.fireCooldown -= clampedDt;
+          if (ent.fireCooldown <= 0 && distToPlayer < 72) {
+            const hasLos = this.hasUnobstructedLineOfSight(ent.x, ent.y + 1.5, ent.z, playerPos.x, playerPos.y - 0.25, playerPos.z);
+            if (hasLos) {
+              ent.fireCooldown = 1.65 + Math.random() * 1.35;
+              ent.muzzleFlashTimer = 0.085;
+              const shooterPos = this._tmpA.set(ent.x, ent.y + 1.48, ent.z);
+              this.onNpcFireShot?.({
+                shooterPos: shooterPos.clone(),
+                shooterName: ent.profile.fullName,
+                targetPos: playerPos.clone(),
+                weaponId: ent.weaponId || 'revolver_colt',
+                accuracy: ent.weaponId === 'carbine_rifle' ? 0.44 : 0.38
+              });
+            } else {
+              ent.fireCooldown = 0.45;
+            }
+          }
         }
 
         // Disengage if player rides far away (> 92m)
         if (distToPlayer > 92) {
           ent.combatState = 'calm';
+          this._requestNpcHolster(ent);
           ent.rig.setAimingPose(false, false);
         }
-      } else if (ent.combatState === 'fleeing') {
-        // --- PANICKED CIVILIAN FLEEING GUNFIRE ---
+      } else if (ent.combatState === 'fleeing' || ent.combatState === 'witness_fleeing') {
+        // --- PANICKED CIVILIAN OR ESCAPING WITNESS ---
         ent.rig.setAimingPose(false, false);
         ent.panicTimer -= clampedDt;
         const awayYaw = Math.atan2(ent.x - playerPos.x, ent.z - playerPos.z);
         ent.yaw += shortestAngleDelta(ent.yaw, awayYaw) * Math.min(1, clampedDt * 8.0);
-        ent.speed = THREE.MathUtils.lerp(ent.speed, 4.6, Math.min(1, clampedDt * 6.0));
+        const fleeSpd = ent.combatState === 'witness_fleeing' ? 5.0 : 4.6;
+        ent.speed = THREE.MathUtils.lerp(ent.speed, fleeSpd, Math.min(1, clampedDt * 6.0));
         const sx = Math.sin(ent.yaw) * ent.speed * clampedDt;
         const sz = Math.cos(ent.yaw) * ent.speed * clampedDt;
         if (!this.collidesHorizontal(ent.x + sx, ent.y + 1.65, ent.z, 0.36, ent.x, ent.z, null)) ent.x += sx;
         if (!this.collidesHorizontal(ent.x, ent.y + 1.65, ent.z + sz, 0.36, ent.x, ent.z, null)) ent.z += sz;
         ent.y = this.getSupportHeight(ent.x, ent.z, ent.y + 0.55);
-        ent.activityLabel = 'Fleeing Gunfire!';
+        ent.activityLabel =
+          ent.combatState === 'witness_fleeing' && ent.witnessingCrime && !ent.witnessingCrime.committed
+            ? 'Witness fleeing to report you!'
+            : 'Fleeing!';
         if (ent.panicTimer <= 0 || distToPlayer > 68) {
           ent.combatState = 'calm';
         }
+      } else if (ent.investigateTimer > 0 && ent.investigatePos) {
+        // --- HEARD A SHOUT / CALLOUT BEHIND THEM -> TURNS AROUND TO LOOK! ---
+        ent.investigateTimer -= clampedDt;
+        const toInvestYaw = Math.atan2(ent.investigatePos.x - ent.x, ent.investigatePos.z - ent.z);
+        ent.yaw += shortestAngleDelta(ent.yaw, toInvestYaw) * Math.min(1, clampedDt * 6.5);
+        ent.speed = THREE.MathUtils.lerp(ent.speed, 0, Math.min(1, clampedDt * 7.0));
+        ent.activityLabel = 'Looking toward commotion';
+        ent.y = this.getSupportHeight(ent.x, ent.z, ent.y + 0.55);
+        if (ent.investigateTimer <= 0) ent.investigatePos = null;
       } else if (ent.mode === 'roaming' && ent.group) {
         // --- ROAMING GROUP MOVEMENT (Caravans, Merchants, Native Patrols, Cowboys, Miners, Marshals, Outlaws) ---
         const isWagonKind = ent.group.kind === GROUP_KIND.CARAVAN || ent.group.kind === GROUP_KIND.MERCHANT;
@@ -1566,14 +2389,23 @@ export class NpcHydrator {
           const toOutlawYaw = Math.atan2(alliedTargetOutlaw.x - ent.x, alliedTargetOutlaw.z - ent.z);
           ent.yaw += shortestAngleDelta(ent.yaw, toOutlawYaw) * Math.min(1, clampedDt * 8.0);
           ent.speed = THREE.MathUtils.lerp(ent.speed, 0, Math.min(1, clampedDt * 6.0));
-          ent.rig.setAimingPose(true, ent.weaponId !== 'revolver_colt');
-          ent.activityLabel = 'Defending caravan!';
-          ent.fireCooldown = (ent.fireCooldown || 0) - clampedDt;
-          if (ent.fireCooldown <= 0) {
-            ent.fireCooldown = 1.9 + Math.random() * 1.1;
-            ent.muzzleFlashTimer = 0.08;
-            if (Math.random() < 0.42) {
-              this.applyNpcBallisticHit(alliedTargetOutlaw, { damage: 24, isFatal: false, bleedRate: 2.0 }, { x: ent.x, z: ent.z });
+          if (ent.isArmed && ent.drawState === 'holstered') this._requestNpcDraw(ent);
+          const readyDef = !ent.isArmed || ent.drawState === 'ready';
+          ent.rig.setAimingPose(readyDef, ent.weaponId !== 'revolver_colt');
+          ent.activityLabel = readyDef ? 'Defending caravan!' : 'Drawing to defend caravan...';
+          if (readyDef) {
+            ent.fireCooldown = (ent.fireCooldown || 0) - clampedDt;
+            if (ent.fireCooldown <= 0) {
+              ent.fireCooldown = 1.9 + Math.random() * 1.1;
+              ent.muzzleFlashTimer = 0.08;
+              if (Math.random() < 0.42) {
+                this.applyNpcBallisticHit(
+                  alliedTargetOutlaw,
+                  { damage: 24, isFatal: false, bleedRate: 2.0 },
+                  { x: ent.x, z: ent.z },
+                  { isPlayerShot: false }
+                );
+              }
             }
           }
         } else if (ent.group.mode === 'camp') {

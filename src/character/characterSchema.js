@@ -1,7 +1,7 @@
 // Shared Modular Character Trait Schema, Options, Presets & Witness Descriptor
 // Decoupled from rendering so Character Creator, 3rd-Person Avatar, NPCs,
 // Witness Descriptions, Outfitting Shops, and Multiplayer share one clean data model.
-import { STARTER_OUTFIT, describeOutfitForWitness, sanitizeOutfit } from './clothingSchema.js';
+import { STARTER_OUTFIT, computeOutfitConcealment, describeOutfitForWitness, sanitizeOutfit } from './clothingSchema.js';
 
 export { STARTER_OUTFIT };
 
@@ -849,13 +849,40 @@ export function describeCharacterAppearance(traits) {
     : (eyeObj ? `${eyeObj.label.toLowerCase()} eyes` : 'distinct eyes');
 
   const outfitNotes = describeOutfitForWitness(t.outfit);
-  const descriptorParts = [heightWord, buildWord, personWord].filter(Boolean).join(' ');
-  const masked = t.outfit.eyewear === 'bandana_mask';
+  const hidden = computeOutfitConcealment(t.outfit);
+  const effectiveBuild = hidden.has('build') ? '' : buildWord;
+  const descriptorParts = [heightWord, effectiveBuild, personWord].filter(Boolean).join(' ');
+
+  const isLongHair =
+    t.hairStyle === 'shoulder_waves' ||
+    t.hairStyle === 'long_straight' ||
+    t.hairStyle === 'ponytail_low' ||
+    t.hairStyle === 'ponytail_high' ||
+    t.hairStyle === 'twin_braids' ||
+    t.hairStyle === 'single_braid' ||
+    t.hairStyle === 'locs_shoulder';
+  const visibleHair = hidden.has('hair')
+    ? null
+    : (hidden.has('hair_crown') ? (isLongHair ? `${hairColorLabel} long hair` : null) : hairPhrase);
+
+  const visibleBeard = (hidden.has('beard') || hidden.has('lower_face')) ? null : beardPhrase;
+
+  const isLowerScar = t.scar === 'cheek_slash' || t.scar === 'lip_notch' || t.scar === 'chin_scar' || t.scar === 'double_claw';
+  const isBrowScar = t.scar === 'brow_cut';
+  const scarHidden =
+    (isLowerScar && (hidden.has('scar_lower') || hidden.has('lower_face'))) ||
+    (isBrowScar && hidden.has('brow'));
+  const visibleScar = scarHidden ? null : scarPhrase;
+
+  const visibleEye = hidden.has('eyes')
+    ? null
+    : (hidden.has('eye_one') && t.heterochromia ? (eyeObj ? `${eyeObj.label.toLowerCase()} eye` : null) : eyePhrase);
+
   const details = [
     ...outfitNotes,
-    hairPhrase,
-    masked ? null : beardPhrase,
-    masked ? null : (scarPhrase || eyePhrase)
+    visibleHair,
+    visibleBeard,
+    visibleScar || visibleEye
   ].filter(Boolean);
 
   return `${descriptorParts.charAt(0).toUpperCase() + descriptorParts.slice(1)} · ${details.join(' · ')}`;

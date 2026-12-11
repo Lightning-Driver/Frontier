@@ -54,8 +54,15 @@ export class NpcWorldSimulation {
     // Regional word-of-mouth rumors (can draw nearby outlaws or marshals without global omniscience!)
     this.rumors = [];
 
-    // Ring buffer of readable frontier chronicle events
+    // Ring buffer of readable frontier chronicle events (overview feed for Topo Map)
     this.events = [];
+
+    // Physically carried regional news & witness report propagation!
+    // News originates locally and travels town-to-town via caravans, travelers & marshal posses.
+    this.settlementNews = new Map(); // Map<settlementId, Array<event>>
+    this.groupNews = new Map();      // Map<groupId, Array<event>>
+    this.npcMemory = null;
+    this._nextEventId = 1;
 
     // World clock tracking
     this.simDays = 1.0 + (WORLD_CONFIG.initialTimeHours || 7.75) / 24.0;
@@ -87,11 +94,174 @@ export class NpcWorldSimulation {
     return { day: dayNum, clock: `${hh}:${mm}` };
   }
 
-  _logEvent(kind, text, x = 0, z = 0) {
+  bindMemoryStore(npcMemory) {
+    this.npcMemory = npcMemory || null;
+    if (this.npcMemory) {
+      this.npcMemory.onReportRecorded = (report) => {
+        if (!report) return;
+        const msg = `Wanted word in ${report.locationName}: ${report.crimeLabel} by ${report.description}.`;
+        this._logEvent('rumor', msg, report.x, report.z, {
+          originSettlementId: report.originSettlementId,
+          reportId: report.id
+        });
+      };
+    }
+  }
+
+  _nearestSettlement(x, z) {
+    let best = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.macroWorld.settlements.length; i++) {
+      const s = this.macroWorld.settlements[i];
+      const d = Math.hypot(x - s.x, z - s.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = s;
+      }
+    }
+    return best ? { id: best.id, name: best.name, dist: bestDist, settlement: best } : null;
+  }
+
+  _pushNewsToBuffer(map, key, ev, maxLen = 14) {
+    if (!key || !ev || ev.kind === 'system') return false;
+    let arr = map.get(key);
+    if (!arr) {
+      arr = [];
+      map.set(key, arr);
+    }
+    if (arr.some((item) => item.id === ev.id || item.text === ev.text)) return false;
+    arr.unshift(ev);
+    if (arr.length > maxLen) arr.length = maxLen;
+    return true;
+  }
+
+  getKnownEventsForSettlement(settlementId) {
+    if (!settlementId) return [];
+    return this.settlementNews.get(settlementId) || [];
+  }
+
+  getKnownEventsForGroup(groupId) {
+    if (groupId == null || groupId < 0) return [];
+    return this.groupNews.get(groupId) || [];
+  }
+
+  _loadGroupNewsFromSettlement(group, settlementId) {
+    if (!group || !settlementId || group.kind === GROUP_KIND.OUTLAW) return;
+    if (!group.carriedReportIds) group.carriedReportIds = new Set();
+    const localNews = this.settlementNews.get(settlementId);
+    if (localNews && localNews.length > 0) {
+      const limit = Math.min(6, localNews.length);
+      for (let i = 0; i < limit; i++) {
+        this._pushNewsToBuffer(this.groupNews, group.id, localNews[i], 10);
+      }
+    }
+    if (this.npcMemory) {
+      const knownReps = this.npcMemory.getReportsKnownAt({ settlementId, simDays: this.simDays });
+      for (let i = 0; i < knownReps.length; i++) {
+        group.carriedReportIds.add(knownReps[i].id);
+        this.npcMemory.spreadReportToGroup(knownReps[i].id, group.id);
+      }
+    }
+  }
+
+  _deliverGroupNewsToSettlement(group, settlementId, settlementName = null) {
+    if (!group || !settlementId || group.kind === GROUP_KIND.OUTLAW) return;
+    const carried = this.groupNews.get(group.id);
+    if (carried && carried.length > 0) {
+      for (let i = 0; i < carried.length; i++) {
+        this._pushNewsToBuffer(this.settlementNews, settlementId, carried[i], 16);
+      }
+    }
+    if (this.npcMemory && group.carriedReportIds && group.carriedReportIds.size > 0) {
+      const destLoc = this.routes.byId.get(settlementId);
+      const destName = settlementName || destLoc?.name || settlementId;
+      for (const repId of group.carriedReportIds) {
+        const newlyReached = this.npcMemory.spreadReportToSettlement(repId, settlementId, destName);
+        if (newlyReached) {
+          const rep = this.npcMemory.getReportById(repId);
+          if (rep && !rep.cleared) {
+            this._logEvent(
+              'rumor',
+              `${group.name} brought word to ${destName} of a ${rep.crimeLabel} in ${rep.locationName} (${rep.description}).`,
+              destLoc?.x ?? group.x,
+              destLoc?.z ?? group.z,
+              { originSettlementId: settlementId, reportId: rep.id }
+            );
+          }
+        }
+      }
+    }
+  }
+
+  _exchangeNewsBetweenGroups(a, b) {
+    if (!a || !b) return;
+    if (a.kind === GROUP_KIND.OUTLAW || b.kind === GROUP_KIND.OUTLAW) return;
+    if (!a.carriedReportIds) a.carriedReportIds = new Set();
+    if (!b.carriedReportIds) b.carriedReportIds = new Set();
+
+    const newsA = this.groupNews.get(a.id) || [];
+    const newsB = this.groupNews.get(b.id) || [];
+    for (let i = 0; i < Math.min(5, newsA.length); i++) {
+      this._pushNewsToBuffer(this.groupNews, b.id, newsA[i], 10);
+    }
+    for (let i = 0; i < Math.min(5, newsB.length); i++) {
+      this._pushNewsToBuffer(this.groupNews, a.id, newsB[i], 10);
+    }
+    for (const repId of a.carriedReportIds) {
+      b.carriedReportIds.add(repId);
+      this.npcMemory?.spreadReportToGroup(repId, b.id);
+    }
+    for (const repId of b.carriedReportIds) {
+      a.carriedReportIds.add(repId);
+      this.npcMemory?.spreadReportToGroup(repId, a.id);
+    }
+  }
+
+  _checkGroupTownNewsExchange(g) {
+    if (!g || g.kind === GROUP_KIND.OUTLAW) return;
+    const near = this._nearestSettlement(g.x, g.z);
+    if (!near || near.dist > 320) {
+      g._lastVisitedTownId = null;
+      return;
+    }
+    if (g._lastVisitedTownId === near.id) return;
+    g._lastVisitedTownId = near.id;
+    this._deliverGroupNewsToSettlement(g, near.id, near.name);
+    this._loadGroupNewsFromSettlement(g, near.id);
+  }
+
+  _logEvent(kind, text, x = 0, z = 0, opts = {}) {
     const { day, clock } = this._formatSimTime();
-    this.events.unshift({ day, clock, kind, text, x, z });
+    const ev = {
+      id: this._nextEventId++,
+      day,
+      clock,
+      simDay: this.simDays,
+      kind,
+      text,
+      x,
+      z,
+      reportId: opts.reportId || null
+    };
+    this.events.unshift(ev);
     if (this.events.length > MAX_CHRONICLE_EVENTS) {
       this.events.length = MAX_CHRONICLE_EVENTS;
+    }
+
+    if (kind !== 'system') {
+      let originTownId = opts.originSettlementId || null;
+      if (!originTownId) {
+        const near = this._nearestSettlement(x, z);
+        if (near && near.dist <= 650) {
+          originTownId = near.id;
+        }
+      }
+      if (originTownId) {
+        this._pushNewsToBuffer(this.settlementNews, originTownId, ev, 16);
+      }
+      if (opts.originGroupId != null && opts.originGroupId >= 0) {
+        this._pushNewsToBuffer(this.groupNews, opts.originGroupId, ev, 10);
+      }
     }
   }
 
@@ -284,7 +454,9 @@ export class NpcWorldSimulation {
       mode: 'patrol', // 'patrol' | 'intercept' | 'retreat'
       interceptTargetId: -1,
       retreatTimer: 0,
-      encounterCooldown: 0
+      encounterCooldown: 0,
+      carriedReportIds: new Set(),
+      _lastVisitedTownId: null
     };
     this.groups.push(group);
     return group;
@@ -321,8 +493,11 @@ export class NpcWorldSimulation {
       mode: 'patrol',
       interceptTargetId: -1,
       retreatTimer: 0,
-      encounterCooldown: 0
+      encounterCooldown: 0,
+      carriedReportIds: new Set(),
+      _lastVisitedTownId: fromLocationKey || null
     };
+    this._loadGroupNewsFromSettlement(group, fromLocationKey);
     this.groups.push(group);
     return group;
   }
@@ -452,9 +627,12 @@ export class NpcWorldSimulation {
       mode: isStaging ? 'staging' : 'migrate',
       interceptTargetId: -1,
       retreatTimer: 0,
-      encounterCooldown: 0
+      encounterCooldown: 0,
+      carriedReportIds: new Set(),
+      _lastVisitedTownId: originId
     };
 
+    this._loadGroupNewsFromSettlement(group, originId);
     this.groups.push(group);
 
     // Rich caravans sometimes generate word-of-mouth rumors along the trail!
@@ -638,6 +816,9 @@ export class NpcWorldSimulation {
       } else {
         this._stepRouteGroup(g, travelMetersScale, i);
       }
+      if (this.groups[i] === g) {
+        this._checkGroupTownNewsExchange(g);
+      }
     }
 
     // 5. Pairwise Proximity Checks for Natural Collisions & Encounters (~O(G^2) for ~20 groups = ~200 checks = <0.02 ms!)
@@ -651,13 +832,15 @@ export class NpcWorldSimulation {
     g.mode = 'migrate';
     g.departSimDay = 0;
     g.speed = g.cruiseSpeed || HORSE_STANDARD_STATS.walkSpeed * 0.85;
+    this._loadGroupNewsFromSettlement(g, g.fromId);
     const originLoc = this.routes.byId.get(g.fromId);
     const destLoc = this.routes.byId.get(g.toId);
     this._logEvent(
       'migration',
       `${g.kind === GROUP_KIND.MERCHANT ? 'Merchant convoy' : 'Caravan'} of ${g.memberIds.length} rolled out from ${originLoc?.name || g.fromId} toward ${destLoc?.name || g.toId}.`,
       g.x,
-      g.z
+      g.z,
+      { originSettlementId: g.fromId, originGroupId: g.id }
     );
     return true;
   }
@@ -795,6 +978,8 @@ export class NpcWorldSimulation {
     const destLoc = this.routes.byId.get(g.toId);
     const arrivedCount = g.memberIds.length;
     if (destLoc) {
+      // Deliver all physically carried frontier news & witness descriptions to the arrival settlement!
+      this._deliverGroupNewsToSettlement(g, destLoc.id, destLoc.name);
       while (g.memberIds.length > 0) {
         const id = g.memberIds[g.memberIds.length - 1];
         this.registry.settleIntoLocation(id, g.memberIds, destLoc.id, destLoc.locIndex);
@@ -804,9 +989,11 @@ export class NpcWorldSimulation {
         'arrival',
         `Caravan of ${arrivedCount} arrived safely in ${destLoc.name}.`,
         destLoc.x,
-        destLoc.z
+        destLoc.z,
+        { originSettlementId: destLoc.id }
       );
     }
+    this.groupNews.delete(g.id);
     this.groups.splice(arrayIdx, 1);
   }
 
@@ -866,13 +1053,14 @@ export class NpcWorldSimulation {
       return;
     }
 
-    // Case 3: Friendly / Neutral Frontier Travelers crossing paths (share word & trail news!)
+    // Case 3: Friendly / Neutral Frontier Travelers crossing paths (physically swap word & trail news!)
     if (!aOutlaw && !bOutlaw) {
+      this._exchangeNewsBetweenGroups(a, b);
       if (aMarshal || bMarshal) {
         const other = aMarshal ? b : a;
-        this._logEvent('passing', `Marshal Posse checked in with ${other.name} on the trail near ${place}.`, a.x, a.z);
+        this._logEvent('passing', `Marshal Posse checked in with ${other.name} on the trail near ${place}.`, a.x, a.z, { originGroupId: a.id });
       } else if (this.rng() < 0.45) {
-        this._logEvent('passing', `${a.name} and ${b.name} crossed paths and swapped frontier news near ${place}.`, a.x, a.z);
+        this._logEvent('passing', `${a.name} and ${b.name} crossed paths and swapped frontier news near ${place}.`, a.x, a.z, { originGroupId: a.id });
         // Word of a wealthy caravan can organically spread when travelers pass!
         const rich = a.cargoValue >= b.cargoValue ? a : b;
         if (rich.kind === GROUP_KIND.CARAVAN && rich.cargoValue >= 55 && this.rng() < 0.38) {

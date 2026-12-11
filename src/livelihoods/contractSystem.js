@@ -6,7 +6,7 @@
 // - Town Courier Dispatches: quick beginner delivery jobs between nearby settlements
 // - Loaner gear tracking & Witness/Rumor consequences if a player deserts with a loaned firearm.
 
-import { describeCharacterAppearance } from '../character/characterSchema.js';
+import { buildPlayerVisibleSnapshot } from '../npc/npcMemory.js';
 
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
@@ -420,29 +420,33 @@ export class ContractSystem {
 
     // If the player ran off with a loaned firearm, record a Witness Description & Frontier Rumor!
     if (c.loanedWeaponId) {
-      const desc = this.characterRig?.traits ? describeCharacterAppearance(this.characterRig.traits) : null;
-      if (this.npcMemory?.recordWitnessReport && desc) {
-        this.npcMemory.recordWitnessReport({
-          npcId: c.giverNpcId,
-          locationName: c.originName,
-          playerVisible: {
-            hat: this.characterRig.traits.outfit?.hat || 'none',
-            coat: this.characterRig.traits.outfit?.coat || 'none',
-            isMasked: this.characterRig.traits.outfit?.neckwear === 'bandana_mask',
-            appearanceSummary: desc.summary || ''
-          },
-          crime: 'theft',
-          nowSec: performance.now() * 0.001
+      const snap = this.characterRig
+        ? buildPlayerVisibleSnapshot({ characterRig: this.characterRig, survivalState: this.survivalState })
+        : null;
+      if (this.npcMemory?.recordWitnessCrime && snap) {
+        this.npcMemory.recordWitnessCrime(c.giverNpcId, {
+          settlementId: c.originId || null,
+          locationName: c.originName || 'the frontier',
+          groupId: c.caravanGroupId ?? -1,
+          x: c.destX ?? 0,
+          z: c.destZ ?? 0,
+          playerVisible: snap,
+          crime: 'loaner_theft',
+          distance: 6,
+          visibility: 1.0,
+          nowSec: performance.now() * 0.001,
+          simDay: this.npcSim?.simDays || 1.0
         });
       }
       this.npcSim?._logEvent?.(
         'rumor',
         `A hired guard deserted ${c.originName} → ${c.destName} with a loaned rifle!`,
         c.destX,
-        c.destZ
+        c.destZ,
+        { originSettlementId: c.originId || null, originGroupId: c.caravanGroupId ?? -1 }
       );
       this.survivalState.pushToast(
-        `${reason} Word is spreading that you stole their loaned rifle!`,
+        `${reason} Word is spreading in ${c.originName} that you stole their loaned rifle!`,
         'danger'
       );
     } else {

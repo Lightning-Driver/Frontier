@@ -69,7 +69,7 @@ export function createCombatUI({ combatSystem, controller }) {
           if (wRole) {
             wRole.textContent = st.isDrawing
               ? 'Drawing firearm...'
-              : (st.reloading ? 'Reloading...' : `${st.spec.roleLabel} · Hold [RMB] Aim & Fire · [R] Reload · [X] Stow`);
+              : (st.reloading ? 'Reloading...' : `${st.spec.roleLabel} · [RMB] Aim · [C] Holdup · [R] Reload · [X] Stow`);
           }
           if (wAmmo) wAmmo.textContent = `${st.chamber} / ${st.reserve}`;
 

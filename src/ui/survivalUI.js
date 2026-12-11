@@ -103,7 +103,66 @@ export function createSurvivalUI({
     return null;
   }
 
+  let roughShavePanelOpen = false;
+
+  function applyRoughKnifeTrim(kind, { byCampfire = false } = {}) {
+    if (!survivalState.hasItem('hunting_knife', 1)) {
+      showToast('You need a Frontier Bowie Knife ($6 at any General Store) for a rough field shave.', 'info');
+      return false;
+    }
+    const cur = sanitizeCharacterTraits(characterRig.traits);
+    let patch = null;
+    let msg = '';
+    let nickDmg = 0;
+
+    if (kind === 'stubble') {
+      if (cur.beardStyle === 'stubble') {
+        showToast('Your jaw is already hacked down to rough stubble.', 'info');
+        return false;
+      }
+      patch = { beardStyle: 'stubble' };
+      msg = 'Hacked your beard down to rough trail stubble with your Bowie knife.';
+    } else if (kind === 'clean') {
+      if (cur.beardStyle === 'none') {
+        showToast('Your face is already clean-shaven.', 'info');
+        return false;
+      }
+      patch = { beardStyle: 'none' };
+      nickDmg = byCampfire ? 1 : 3;
+      msg = byCampfire
+        ? 'Scraped a rough clean-shave by firelight (-1 HP nick). Witnesses will look twice!'
+        : 'Dry-shaved with your Bowie knife — stung like fire (-3 HP nick), but your jaw is bare!';
+    } else if (kind === 'hair_shag') {
+      patch = { hairStyle: cur.hairStyle === 'messy_shag' ? 'buzz' : 'messy_shag' };
+      msg = patch.hairStyle === 'buzz'
+        ? 'Hacked your hair down to a rough close buzz with your Bowie knife.'
+        : 'Chopped your hair into a rough frontier shag with your Bowie knife.';
+    } else if (kind === 'hair_bald') {
+      patch = { hairStyle: 'bald' };
+      nickDmg = byCampfire ? 1 : 2;
+      msg = `Scraped your scalp bare with your Bowie knife (-${nickDmg} HP nick).`;
+    }
+    if (!patch) return false;
+
+    characterRig.applyTraits(sanitizeCharacterTraits({ ...cur, ...patch }));
+    if (nickDmg > 0 && survivalState.health > nickDmg + 2) {
+      survivalState.health = Math.max(1, survivalState.health - nickDmg);
+      survivalState.damageFlash = Math.max(survivalState.damageFlash, 0.35);
+      audio?.foley?.playHurtSound?.();
+    }
+    showToast(msg, 'warm');
+    if (satchelOpen) renderSatchel();
+    if (campfireOpen) renderCampfire();
+    return true;
+  }
+
   function useInventoryItem(itemId) {
+    const def = getItemDef(itemId);
+    if (def?.action === 'rough_shave') {
+      roughShavePanelOpen = !roughShavePanelOpen;
+      if (satchelOpen) renderSatchel();
+      return true;
+    }
     const res = survivalState.useItem(itemId, {
       onPitchCampfire: () => campfireSystem.pitchCampfireInFront(controller)
     });
@@ -300,7 +359,8 @@ export function createSurvivalUI({
 
       const btnWrap = el('div', 'frontier-dialog-actions');
       if (def.usable) {
-        const useBtn = el('button', 'frontier-buy-btn', def.action === 'pitch_campfire' ? 'Pitch Fire' : 'Use');
+        const useLbl = def.action === 'pitch_campfire' ? 'Pitch Fire' : (def.action === 'rough_shave' ? 'Rough Shave' : 'Use');
+        const useBtn = el('button', 'frontier-buy-btn', useLbl);
         useBtn.type = 'button';
         useBtn.addEventListener('click', () => {
           const ok = useInventoryItem(id);
@@ -328,6 +388,32 @@ export function createSurvivalUI({
       body.appendChild(el('div', 'frontier-tip-box', 'Your pockets & pack are empty. Visit the General Store counter in Port Merrick to buy a Trail Pack ($10), provisions, a Gold Pan, or a Holster & Firearm!'));
     } else {
       body.appendChild(grid);
+    }
+
+    if (roughShavePanelOpen && survivalState.hasItem('hunting_knife', 1)) {
+      const shaveBox = el('div', 'frontier-assayer-banner');
+      shaveBox.style.marginTop = '10px';
+      const sLeft = el('div');
+      sLeft.append(
+        el('div', 'frontier-assayer-title', '🔪 Rough Field Shave (Frontier Bowie Knife)'),
+        el('div', 'frontier-assayer-sub', 'Crude camp trims only — dry shaving nicks your skin (-3 HP; -1 HP by a campfire). Visit a town Barber Shop for styled cuts.')
+      );
+      const sBtns = el('div', 'frontier-dialog-actions');
+      const bStubble = el('button', 'frontier-buy-btn', 'Hack to Stubble');
+      bStubble.type = 'button';
+      bStubble.addEventListener('click', () => applyRoughKnifeTrim('stubble', { byCampfire: survivalState.nearCampfire }));
+      const bClean = el('button', 'frontier-buy-btn', 'Rough Clean-Shave');
+      bClean.type = 'button';
+      bClean.addEventListener('click', () => applyRoughKnifeTrim('clean', { byCampfire: survivalState.nearCampfire }));
+      const bHair = el('button', 'frontier-buy-btn', 'Hack Hair Short');
+      bHair.type = 'button';
+      bHair.addEventListener('click', () => applyRoughKnifeTrim('hair_shag', { byCampfire: survivalState.nearCampfire }));
+      const bBald = el('button', 'frontier-buy-btn', 'Shave Scalp Bare');
+      bBald.type = 'button';
+      bBald.addEventListener('click', () => applyRoughKnifeTrim('hair_bald', { byCampfire: survivalState.nearCampfire }));
+      sBtns.append(bStubble, bClean, bHair, bBald);
+      shaveBox.append(sLeft, sBtns);
+      body.appendChild(shaveBox);
     }
 
     // --- Section 2: Horse Saddle Trail Packs (0..2 Packs) ---
@@ -642,6 +728,39 @@ export function createSurvivalUI({
     dawnFoot.appendChild(dawnBtn);
     dawnCard.appendChild(dawnFoot);
     cookGrid.appendChild(dawnCard);
+
+    // Rough Camp Shave / Hack Trim (requires Frontier Bowie Knife!)
+    const hasKnife = survivalState.hasItem('hunting_knife', 1);
+    const shaveCard = el('div', 'frontier-item-card');
+    shaveCard.append(
+      el('div', 'frontier-item-name', '🔪 Rough Field Shave (Bowie Knife)'),
+      el(
+        'div',
+        'frontier-item-desc',
+        hasKnife
+          ? 'Use firelight & your Bowie knife for a coarse camp shave or hacked haircut to throw off witnesses. Visit a town Barber for proper styles.'
+          : 'Requires a Frontier Bowie Knife ($6 at any General Store). For styled cuts & clean shaves, visit a town Barber Shop.'
+      )
+    );
+    const shaveFoot = el('div', 'frontier-item-foot');
+    shaveFoot.style.flexWrap = 'wrap';
+    shaveFoot.style.gap = '6px';
+    if (hasKnife) {
+      const sb1 = el('button', 'frontier-buy-btn', 'Stubble');
+      sb1.type = 'button';
+      sb1.addEventListener('click', () => applyRoughKnifeTrim('stubble', { byCampfire: true }));
+      const sb2 = el('button', 'frontier-buy-btn', 'Rough Shave (-1 HP)');
+      sb2.type = 'button';
+      sb2.addEventListener('click', () => applyRoughKnifeTrim('clean', { byCampfire: true }));
+      const sb3 = el('button', 'frontier-buy-btn', 'Hack Hair');
+      sb3.type = 'button';
+      sb3.addEventListener('click', () => applyRoughKnifeTrim('hair_shag', { byCampfire: true }));
+      shaveFoot.append(sb1, sb2, sb3);
+    } else {
+      shaveFoot.appendChild(el('span', 'frontier-item-owned', 'Need Frontier Bowie Knife ($6)'));
+    }
+    shaveCard.appendChild(shaveFoot);
+    cookGrid.appendChild(shaveCard);
 
     body.appendChild(cookGrid);
     const foot = el('div', 'frontier-dialog-foot', 'Standing near any campfire also passively warms you against freezing mountain nights.');

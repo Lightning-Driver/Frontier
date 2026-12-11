@@ -12,10 +12,11 @@ import { createHorseRig } from './character/horseRig.js';
 import { createWagonManager } from './vehicles/wagonManager.js';
 import { createNpcWorldSimulation } from './npc/npcWorldSim.js';
 import { createNpcHydrator } from './npc/npcHydrator.js';
-import { createNpcMemoryStore } from './npc/npcMemory.js';
+import { buildPlayerVisibleSnapshot, createNpcMemoryStore } from './npc/npcMemory.js';
 import { PlayerController } from './controls/playerController.js';
 import { createCharacterCreator } from './ui/characterCreator.js';
 import { createOutfitterShop } from './ui/outfitterShop.js';
+import { createBarberShop } from './ui/barberShop.js';
 import { createProvisionsShop } from './ui/provisionsShop.js';
 import { createSurvivalUI } from './ui/survivalUI.js';
 import { createHUD } from './ui/hud.js';
@@ -137,7 +138,9 @@ const npcSim = createNpcWorldSimulation();
 const npcHydrator = createNpcHydrator(scene, npcSim, {
   lighting,
   getSupportHeight: (x, z, refY) => sampleSupportY(x, z, refY),
-  collidesHorizontal: (x, y, z, r, cx, cz, ig) => controller._collidesHorizontal(x, y, z, r, cx, cz, ig)
+  collidesHorizontal: (x, y, z, r, cx, cz, ig) => controller._collidesHorizontal(x, y, z, r, cx, cz, ig),
+  colliders,
+  terrainStreamer
 });
 controller.setNpcHydrator(npcHydrator);
 
@@ -179,6 +182,11 @@ const combat = createCombatSystem({
 const combatUI = createCombatUI({ combatSystem: combat, controller });
 const physicalGear = createPhysicalGearRenderer({ characterRig, horseRig, survivalState });
 const npcMemory = createNpcMemoryStore();
+npcSim.bindMemoryStore(npcMemory);
+npcHydrator.bindWitnessSystems({
+  npcMemory,
+  getPlayerSnapshot: () => buildPlayerVisibleSnapshot({ characterRig, survivalState, combat, controller })
+});
 const stableSystem = createStableSystem({
   scene,
   wagonManager,
@@ -204,6 +212,7 @@ hud.bindDialogueSystems({ characterRig, survivalState, combat, npcMemory, contra
 
 npcHydrator.onNpcFireShot = (shot) => combat.fireNpcShot(shot);
 npcHydrator.onOutlawAlert = (msg) => combatUI.showAlert(msg, 5.0);
+npcHydrator.onWitnessAlert = (msg) => survivalState.pushToast(msg, 'danger');
 npcHydrator.onGunshotNotified = (pos) => npcMemory.recordGunshot(pos, performance.now() * 0.001);
 
 const devAmbushBtn = document.getElementById('dev-spawn-ambush');
@@ -236,12 +245,34 @@ outfitterShop = createOutfitterShop({
   audio,
   onOpenProvisions: (shopRef) => provisionsShop.open(shopRef, 'provisions')
 });
+const barberShop = createBarberShop({
+  characterRig,
+  controller,
+  survivalState,
+  audio
+});
 
 controller.onOpenCreator = () => characterCreator.open();
 controller.onOpenShop = (shop) => outfitterShop.open(shop);
 controller.onOpenProvisions = (shop) => provisionsShop.open(shop, 'provisions');
+controller.onOpenBarber = (shop) => barberShop.open(shop);
+controller.onOpenWantedBoard = (board) => hud.openWantedBoard(board);
+controller.queryStealableAsset = (pos) => stableSystem.queryNearbyStealableAsset(pos);
+controller.onStealAsset = (asset) => {
+  if (!asset) return;
+  if (asset.kind === 'corral_horse') {
+    stableSystem.stealCorralHorse(asset.settlementId, asset.record.id, survivalState, npcHydrator, controller.position);
+  } else if (asset.kind === 'stable_wagon') {
+    stableSystem.stealStableWagon(asset.settlementId, asset.record.id, survivalState, npcHydrator, controller.position);
+  }
+};
 controller.isGameplayBlocked = () =>
-  survivalState.isDead || provisionsShop.isOpen() || stableShop.isOpen() || survivalUI.isAnyModalOpen();
+  survivalState.isDead ||
+  provisionsShop.isOpen() ||
+  stableShop.isOpen() ||
+  barberShop.isOpen() ||
+  hud.isWantedBoardOpen?.() ||
+  survivalUI.isAnyModalOpen();
 controller.getStaminaRatio = () => survivalState.stamina / 100;
 controller.hasLimp = () => survivalState.limpTimer > 0;
 controller.isWeaponArmed = () => combat.isArmed();
@@ -353,13 +384,21 @@ function animate() {
   elapsed += dt;
 
   const eqSpec = combat.getEquippedWeaponSpec();
+  const drawState = combat.getDrawState();
   characterRig.setAimingPose(
     Boolean(eqSpec) && !controller.isInPortraitMode(),
     Boolean(eqSpec?.twoHanded),
     combat.getAimHand(),
     combat.isAiming()
   );
-  physicalGear.sync();
+  characterRig.setDrawPose(
+    drawState.active && !controller.isInPortraitMode(),
+    drawState.progress,
+    drawState.source,
+    drawState.twoHanded,
+    drawState.hand
+  );
+  physicalGear.sync(drawState);
 
   controller.update(dt);
   combat.update(dt);

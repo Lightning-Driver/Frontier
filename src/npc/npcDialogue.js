@@ -207,9 +207,31 @@ export function buildDialogueContext({
     nowSec
   });
 
+  const settlementId = ent.locationMeta?.id || null;
+  const groupId = ent.group?.id ?? -1;
+  const simDays = npcSim?.simDays || 1.0;
+
   const appearanceChange = memoryStore.detectAppearanceChange(id, playerVisible);
-  const witnessMatch = memoryStore.getLocalWitnessMatch(locationName, playerVisible);
-  const recentEvents = (npcSim?.events || []).filter((ev) => ev && ev.kind !== 'system');
+  const witnessEval = memoryStore.evaluateWitnessMatch({
+    settlementId,
+    locationName,
+    groupId,
+    playerVisible,
+    simDays
+  });
+  const witnessMatch = witnessEval ? witnessEval.report : null;
+  const localWitnessReports = memoryStore.getReportsKnownAt({
+    settlementId,
+    locationName,
+    groupId,
+    simDays
+  });
+
+  // Physically carried regional news ONLY (never magically telegraphed across 40 km!)
+  const carriedEvents = ent.group
+    ? (npcSim?.getKnownEventsForGroup?.(groupId) || [])
+    : (npcSim?.getKnownEventsForSettlement?.(settlementId) || []);
+  const recentEvents = carriedEvents.filter((ev) => ev && ev.kind !== 'system');
   const unsharedEvent = memoryStore.getUnsharedEvent(id, recentEvents);
   const elapsedSinceTalk = mem.lastSpokenSec > -900 ? Math.max(0, nowSec - mem.lastSpokenSec) : 9999;
   const returningSoon = mem.timesSpoken > 0 && elapsedSinceTalk < 55;
@@ -222,12 +244,17 @@ export function buildDialogueContext({
   const ctx = {
     ent,
     npc,
+    settlementId,
+    groupId,
+    simDays,
     player: playerVisible,
     mem,
     memoryStore,
     situation,
     appearanceChange,
     witnessMatch,
+    witnessEval,
+    localWitnessReports,
     recentEvents,
     unsharedEvent,
     returningSoon,
@@ -742,12 +769,12 @@ const CORE_RULES = {
     },
     {
       id: 'core_rumor_witness',
-      when: (c) => c.memoryStore.witnessReports.length > 0 && !c.mem.askedTopics.has('rumor_witness'),
+      when: (c) => (c.localWitnessReports?.length || 0) > 0 && !c.mem.askedTopics.has('rumor_witness'),
       score: 8.5,
       text: (c) => {
         c.memoryStore.markTopicDiscussed(c.npc.id, 'rumor_witness');
-        const rep = c.memoryStore.witnessReports[0];
-        return `People in ${rep.locationName} are talking about a ${rep.crime} pulled by ${rep.description}. Folks are watching coats and hats real close.`;
+        const rep = c.localWitnessReports[0];
+        return `Word just reached ${c.npc.locationName} about ${rep.crimeLabel} over in ${rep.locationName}—witnesses described ${rep.description}. Folks are watching coats, hats, and faces real close.`;
       }
     },
     {
@@ -1049,8 +1076,37 @@ function buildChoices(ctx, session) {
   const askedNow = session.askedTopics;
   const askedEver = mem.askedTopics;
 
-  // --- 0. NPC-Initiated Standoff Branch (Drawn weapon in town / near armed locals) ---
+  // --- 0. NPC-Initiated Standoff Branch (Marshal Wanted Confrontation OR Drawn Gun Warning) ---
   if (session.isStandoff || situation === 'standoff') {
+    if (session.isWantedConfrontation) {
+      const bounty = Math.max(5, Math.round(session.bounty || 25));
+      const canPay = player.cash + 0.001 >= bounty;
+      choices.push({
+        id: 'wanted_pay_bounty',
+        label: `"Easy, Marshal—here's $${bounty} to settle the warrant and clear my name."`,
+        tag: `Pay $${bounty}`,
+        tone: 'good',
+        disabled: !canPay,
+        disabledReason: !canPay ? `Need $${bounty}` : ''
+      });
+      if (!askedNow.has('wanted_bluff')) {
+        const matchPct = Math.round((session.witnessMatch?.confidence || 0.7) * 100);
+        choices.push({
+          id: 'wanted_bluff',
+          label: '"You\'ve got the wrong traveler—look closer at me, Marshal!"',
+          tag: matchPct < 70 ? 'Bluff (Good Odds)' : 'Bluff (Risky)',
+          tone: 'neutral'
+        });
+      }
+      choices.push({
+        id: 'standoff_escalate',
+        label: '"You ain\'t taking me in—draw if you\'ve got the nerve!"',
+        tag: 'Fight!',
+        tone: 'danger'
+      });
+      return choices.slice(0, 4);
+    }
+
     choices.push({
       id: 'standoff_stand_down',
       label: 'Holster your weapon — "Easy! I\'m putting it away."',
@@ -1070,6 +1126,31 @@ function buildChoices(ctx, session) {
       label: '"Step aside or start shooting."',
       tag: 'Fight!',
       tone: 'danger'
+    });
+    return choices.slice(0, 4);
+  }
+
+  // --- 0b. Live Holdup Victim Branch (Hands Up & Nervous!) ---
+  if (ctx.ent?.combatState === 'held_up') {
+    if (!ctx.ent.heldUpRobbed) {
+      choices.push({
+        id: 'holdup_demand_cash',
+        label: '"Empty your pockets—slow! Don\'t reach for iron!"',
+        tag: 'Demand Cash',
+        tone: 'danger'
+      });
+    }
+    choices.push({
+      id: 'holdup_release',
+      label: '"Keep your hands where I see \'em and get moving."',
+      tag: 'Release',
+      tone: 'warn'
+    });
+    choices.push({
+      id: 'deescalate',
+      label: 'Holster your firearm and back away.',
+      tag: 'Holster',
+      tone: 'good'
     });
     return choices.slice(0, 4);
   }
@@ -1197,10 +1278,10 @@ function buildChoices(ctx, session) {
     });
   }
 
-  // --- C. Rumor / Frontier Word (only offered if NPC has unshared event OR hasn't told local gossip yet) ---
+  // --- C. Rumor / Frontier Word (only offered if NPC has unshared carried event OR local witness gossip) ---
   const hasFreshRumor =
     Boolean(ctx.unsharedEvent) ||
-    (ctx.memoryStore.witnessReports.length > 0 && !askedEver.has('rumor_witness')) ||
+    ((ctx.localWitnessReports?.length || 0) > 0 && !askedEver.has('rumor_witness')) ||
     (Boolean(npc.relationships.rival) && !askedEver.has('rumor_rival')) ||
     !askedEver.has('rumor_base');
   if (hasFreshRumor && !askedNow.has('rumor')) {
@@ -1360,6 +1441,9 @@ export function startNpcDialogue({
 export function startNpcStandoffDialogue({
   ent,
   backupCount = 0,
+  isWantedConfrontation = false,
+  witnessMatch = null,
+  bounty = 0,
   npcSim,
   memoryStore,
   playerVisible,
@@ -1379,19 +1463,33 @@ export function startNpcStandoffDialogue({
   ctx.mood = computeMood(ctx);
 
   memoryStore.recordStandoff(ctx.npc.id, nowSec);
-  const speech = assembleSpeech(ctx, 'standoff_open', { includeOpener: false, includeCloser: false });
+  let speech = '';
+  if (isWantedConfrontation && witnessMatch?.report) {
+    const rep = witnessMatch.report;
+    const matchedList = (witnessMatch.matchedTraits || []).slice(0, 3).join(', ');
+    speech =
+      `"Hold right there! Word reached ${ctx.npc.locationName} about ${rep.crimeLabel} in ${rep.locationName}—and you match the description` +
+      `${matchedList ? ` (${matchedList})` : ''}. Settle the $${Math.max(5, Math.round(bounty || rep.bounty))} warrant or answer to the law!"`;
+  } else {
+    speech = assembleSpeech(ctx, 'standoff_open', { includeOpener: false, includeCloser: false });
+  }
 
   const session = {
     ent,
     npcId: ctx.npc.id,
     ctx,
     isStandoff: true,
+    isWantedConfrontation: Boolean(isWantedConfrontation),
+    witnessMatch: witnessMatch || null,
+    bounty: bounty || witnessMatch?.report?.bounty || 25,
     backupCount,
     turn: 1,
     askedTopics: new Set(),
     ended: false,
     speech,
-    outcomeText: backupCount > 0 ? `${backupCount + 1} armed locals have you covered` : 'Armed local has you covered',
+    outcomeText: isWantedConfrontation
+      ? `Wanted Match (${Math.round((witnessMatch?.confidence || 0.7) * 100)}%) · Bounty $${Math.max(5, Math.round(bounty || 25))}`
+      : (backupCount > 0 ? `${backupCount + 1} armed locals have you covered` : 'Armed local has you covered'),
     outcomeTone: 'danger',
     choices: []
   };
@@ -1443,6 +1541,60 @@ export function selectNpcDialogueChoice(session, choiceIndex, {
   let ended = false;
 
   switch (choice.id) {
+    case 'wanted_pay_bounty': {
+      const bounty = Math.max(5, Math.round(session.bounty || 25));
+      if (ctx.player.cash + 0.001 >= bounty) {
+        effects.cashDelta = -bounty;
+        effects.holsterWeapon = true;
+        effects.standoffAction = 'paid_bounty';
+        memoryStore.clearBountiesAt({ settlementId: ctx.settlementId, locationName: ctx.npc.locationName });
+        memoryStore.adjustTension(ctx.npc.id, -50, ent.profile);
+        speech = `"Coin's counted and your warrant is cleared in ${ctx.npc.locationName}. Keep your nose clean from here on out."`;
+        outcomeText = `Paid $${bounty} bounty · Warrant cleared!`;
+        outcomeTone = 'good';
+        ended = true;
+      }
+      break;
+    }
+
+    case 'wanted_bluff': {
+      const conf = session.witnessMatch?.confidence ?? 0.72;
+      if (conf < 0.72) {
+        effects.standoffAction = 'bluffed';
+        memoryStore.adjustTension(ctx.npc.id, -25, ent.profile);
+        speech = `"Hmm... maybe the witness got the coat or jaw wrong after all. Move along—but I'm keeping my eye on you."`;
+        outcomeText = 'Disguise held up! Marshal let you go.';
+        outcomeTone = 'good';
+        ended = true;
+      } else {
+        effects.standoffAction = 'buy_time';
+        speech = `"Don't play me for a fool—every detail matches what the witnesses gave us! Pay up or draw!"`;
+        outcomeText = 'Bluff failed — your look matches too closely!';
+        outcomeTone = 'danger';
+      }
+      break;
+    }
+
+    case 'holdup_demand_cash': {
+      const loot = clamp(Math.round(3 + (ctx.npc.wealth / 100) * 11), 3, 15);
+      ent.heldUpRobbed = true;
+      ctx.mem.robbedByPlayer = true;
+      effects.cashDelta = loot;
+      speech = `"Don't shoot! Here—take the $${loot}, it's every coin I've got on me! Just keep that barrel steady!"`;
+      outcomeText = `Collected $${loot} at gunpoint · Victim still has hands up`;
+      outcomeTone = 'warn';
+      break;
+    }
+
+    case 'holdup_release': {
+      effects.npcAction = 'flee';
+      speech = `"I'm going—I'm going! Don't shoot me in the back!"`;
+      outcomeText = 'Victim released — watch out if they run to tell the Marshal!';
+      outcomeTone = 'warn';
+      ended = true;
+      break;
+    }
+
     case 'standoff_stand_down': {
       effects.holsterWeapon = true;
       effects.standoffAction = 'stand_down';
@@ -1507,10 +1659,17 @@ export function selectNpcDialogueChoice(session, choiceIndex, {
       const npcResolve = ctx.npc.nerve + (ctx.npc.isArmed ? 22 : 0) + ctx.npc.combat * 0.25;
 
       memoryStore.recordWitnessCrime(ctx.npc.id, {
+        settlementId: ctx.settlementId,
         locationName: ctx.npc.locationName,
+        groupId: ctx.groupId,
+        x: ent.x,
+        z: ent.z,
         playerVisible: ctx.player,
         crime: 'holdup',
-        nowSec
+        distance: 2.5,
+        visibility: 1.0,
+        nowSec,
+        simDay: ctx.simDays
       });
       ctx.mem.robbedByPlayer = true;
 

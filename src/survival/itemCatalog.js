@@ -258,6 +258,20 @@ export const ITEM_CATALOG = Object.freeze({
     description: 'Passive upgrade: dig deeper paydirt for +65% panning yield & higher nugget odds.',
     usable: false
   },
+  hunting_knife: {
+    id: 'hunting_knife',
+    name: 'Frontier Bowie Knife',
+    shortName: 'Bowie Knife',
+    category: ITEM_CATEGORY.TOOL,
+    icon: '🔪',
+    price: 6.0,
+    sellPrice: 3.0,
+    unique: true,
+    size: 0.6,
+    description: 'Heavy steel camp blade. Use at a campfire or from your Satchel [I] for a rough field shave or crude haircut (visit a town Barber for proper styles).',
+    usable: true,
+    action: 'rough_shave'
+  },
 
   // --- Starter Firearms & Ammo (Gunsmith Counter) ---
   revolver_colt: {
@@ -396,6 +410,7 @@ export const SHOP_PROVISIONS_IDS = [
   'bandage',
   'laudanum',
   'camp_kit',
+  'hunting_knife',
   'gold_pan',
   'sluice_shovel'
 ];

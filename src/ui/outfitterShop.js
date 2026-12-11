@@ -16,6 +16,8 @@ import {
   SHIRT_STYLES,
   STARTER_OUTFIT,
   VEST_STYLES,
+  computeOutfitConcealment,
+  formatConcealmentTags,
   randomizeOutfit,
   sanitizeOutfit
 } from '../character/clothingSchema.js';
@@ -205,8 +207,10 @@ export function createOutfitterShop({ characterRig, controller, survivalState = 
     heroKicker.textContent = currentShop
       ? `${currentShop.title} · ${currentShop.settlementName || 'Frontier'}`
       : 'Frontier Outfitters · Fitting Room';
+    const hiddenList = formatConcealmentTags(computeOutfitConcealment(o));
+    const hidesNote = hiddenList.length > 0 ? ` · Hides: ${hiddenList.join(', ')}` : '';
     heroTitle.textContent = t.name;
-    heroDesc.textContent = `Witness Report: ${describeCharacterAppearance(t)} · Insulation: ${warmthLabel} (${warmth})`;
+    heroDesc.textContent = `Witness Report: ${describeCharacterAppearance(t)} · Insulation: ${warmthLabel} (${warmth})${hidesNote}`;
 
     const cash = survivalState ? survivalState.cash : 0;
     const cart = getCartStatus(o);
@@ -290,13 +294,25 @@ export function createOutfitterShop({ characterRig, controller, survivalState = 
       const owned = CLOTHING_TEST_MODE_FREE || !survivalState || survivalState.ownsClothing(slotKey, item.id);
       const btn = el('button', `cc-choice-btn shop-item-btn${item.id === currentId ? ' active' : ''}`);
       btn.type = 'button';
-      const lbl = el('span', 'shop-item-label', item.label);
+      const lblWrap = el('span', 'shop-item-label');
+      lblWrap.textContent = item.label;
+      if (Array.isArray(item.hides) && item.hides.length > 0) {
+        const hideText = formatConcealmentTags(item.hides).slice(0, 3).join(', ');
+        if (hideText) {
+          const hideTag = el('span', '', ` · Hides ${hideText}`);
+          hideTag.style.display = 'block';
+          hideTag.style.fontSize = '10px';
+          hideTag.style.color = '#a8d5ba';
+          hideTag.style.fontWeight = '400';
+          lblWrap.appendChild(hideTag);
+        }
+      }
       const priceText = owned ? (item.retailPrice === 0 ? 'FREE' : 'OWNED') : `$${item.retailPrice}`;
       const price = el('span', 'shop-item-price', priceText);
       if (!owned) {
         price.style.color = '#f7d59c';
       }
-      btn.append(lbl, price);
+      btn.append(lblWrap, price);
       btn.addEventListener('click', () => {
         grid.querySelectorAll('.cc-choice-btn').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');

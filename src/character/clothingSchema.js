@@ -8,118 +8,118 @@ export const CLOTHING_TEST_MODE_FREE = false;
 // ============================================================================
 
 export const HAT_STYLES = [
-  { id: 'none',            label: 'Bareheaded',        retailPrice: 0,  tucksHair: false },
-  { id: 'cattleman',       label: 'Cattleman Stetson', retailPrice: 12, tucksHair: true },
-  { id: 'gambler',         label: 'Riverboat Gambler', retailPrice: 16, tucksHair: true },
-  { id: 'pinch_front',     label: 'Frontier Ranger',   retailPrice: 14, tucksHair: true },
-  { id: 'sombrero',        label: 'Vaquero Sombrero',  retailPrice: 18, tucksHair: true },
-  { id: 'bowler',          label: 'Eastern Bowler',    retailPrice: 15, tucksHair: true },
-  { id: 'top_hat',         label: 'Stovepipe Top Hat', retailPrice: 24, tucksHair: true },
-  { id: 'flat_cap',        label: 'Dockworker Cap',    retailPrice: 7,  tucksHair: true },
-  { id: 'cavalry_slouch',  label: 'Cavalry Slouch',    retailPrice: 15, tucksHair: true },
-  { id: 'kepi',            label: 'Frontier Kepi',     retailPrice: 10, tucksHair: true },
-  { id: 'boater',          label: 'Straw Boater',      retailPrice: 9,  tucksHair: true },
-  { id: 'sun_bonnet',      label: 'Pioneer Bonnet',    retailPrice: 8,  tucksHair: true },
-  { id: 'coonskin',        label: 'Coonskin Cap',      retailPrice: 14, tucksHair: true },
-  { id: 'tricorn_trapper', label: 'Wide Trapper Hat',  retailPrice: 13, tucksHair: true },
-  { id: 'headband',        label: 'Trail Headband',    retailPrice: 4,  tucksHair: false }
+  { id: 'none',            label: 'Bareheaded',        retailPrice: 0,  tucksHair: false, hides: [] },
+  { id: 'cattleman',       label: 'Cattleman Stetson', retailPrice: 12, tucksHair: true,  hides: ['hair_crown'] },
+  { id: 'gambler',         label: 'Riverboat Gambler', retailPrice: 16, tucksHair: true,  hides: ['hair_crown'] },
+  { id: 'pinch_front',     label: 'Frontier Ranger',   retailPrice: 14, tucksHair: true,  hides: ['hair_crown'] },
+  { id: 'sombrero',        label: 'Vaquero Sombrero',  retailPrice: 18, tucksHair: true,  hides: ['hair_crown', 'brow'] },
+  { id: 'bowler',          label: 'Eastern Bowler',    retailPrice: 15, tucksHair: true,  hides: ['hair_crown'] },
+  { id: 'top_hat',         label: 'Stovepipe Top Hat', retailPrice: 24, tucksHair: true,  hides: ['hair_crown'] },
+  { id: 'flat_cap',        label: 'Dockworker Cap',    retailPrice: 7,  tucksHair: true,  hides: ['hair_crown'] },
+  { id: 'cavalry_slouch',  label: 'Cavalry Slouch',    retailPrice: 15, tucksHair: true,  hides: ['hair_crown', 'brow'] },
+  { id: 'kepi',            label: 'Frontier Kepi',     retailPrice: 10, tucksHair: true,  hides: ['hair_crown'] },
+  { id: 'boater',          label: 'Straw Boater',      retailPrice: 9,  tucksHair: true,  hides: ['hair_crown'] },
+  { id: 'sun_bonnet',      label: 'Pioneer Bonnet',    retailPrice: 8,  tucksHair: true,  hides: ['hair', 'hair_crown'] },
+  { id: 'coonskin',        label: 'Coonskin Cap',      retailPrice: 14, tucksHair: true,  hides: ['hair', 'hair_crown'] },
+  { id: 'tricorn_trapper', label: 'Wide Trapper Hat',  retailPrice: 13, tucksHair: true,  hides: ['hair_crown', 'brow'] },
+  { id: 'headband',        label: 'Trail Headband',    retailPrice: 4,  tucksHair: false, hides: ['brow'] }
 ];
 
 export const EYEWEAR_STYLES = [
-  { id: 'none',           label: 'None',               retailPrice: 0 },
-  { id: 'round_specs',    label: 'Wire Spectacles',    retailPrice: 11 },
-  { id: 'tinted_specs',   label: 'Amber Sun Specs',    retailPrice: 14 },
-  { id: 'monocle',        label: 'Brass Monocle',      retailPrice: 18 },
-  { id: 'eyepatch_left',  label: 'Eyepatch (Left)',    retailPrice: 6 },
-  { id: 'eyepatch_right', label: 'Eyepatch (Right)',   retailPrice: 6 },
-  { id: 'bandana_mask',   label: 'Outlaw Face Mask',   retailPrice: 5 }
+  { id: 'none',           label: 'None',               retailPrice: 0,  hides: [] },
+  { id: 'round_specs',    label: 'Wire Spectacles',    retailPrice: 11, hides: [] },
+  { id: 'tinted_specs',   label: 'Amber Sun Specs',    retailPrice: 14, hides: ['eyes'] },
+  { id: 'monocle',        label: 'Brass Monocle',      retailPrice: 18, hides: [] },
+  { id: 'eyepatch_left',  label: 'Eyepatch (Left)',    retailPrice: 6,  hides: ['eye_one'] },
+  { id: 'eyepatch_right', label: 'Eyepatch (Right)',   retailPrice: 6,  hides: ['eye_one'] },
+  { id: 'bandana_mask',   label: 'Outlaw Face Mask',   retailPrice: 5,  hides: ['beard', 'lower_face', 'scar_lower'] }
 ];
 
 export const NECKWEAR_STYLES = [
-  { id: 'none',              label: 'None',               retailPrice: 0 },
-  { id: 'bandana_neck',      label: 'Trail Neckerchief',  retailPrice: 4 },
-  { id: 'bolo_tie',          label: 'Turquoise Bolo Tie', retailPrice: 12 },
-  { id: 'bow_tie',           label: 'Saloon Bow Tie',     retailPrice: 8 },
-  { id: 'cravat',            label: 'Victorian Cravat',   retailPrice: 14 },
-  { id: 'scarf_trail',       label: 'Knitted Trail Scarf',retailPrice: 9 },
-  { id: 'sheriff_medallion', label: 'Frontier Medallion', retailPrice: 15 }
+  { id: 'none',              label: 'None',               retailPrice: 0,  hides: [] },
+  { id: 'bandana_neck',      label: 'Trail Neckerchief',  retailPrice: 4,  hides: ['neck'] },
+  { id: 'bolo_tie',          label: 'Turquoise Bolo Tie', retailPrice: 12, hides: [] },
+  { id: 'bow_tie',           label: 'Saloon Bow Tie',     retailPrice: 8,  hides: [] },
+  { id: 'cravat',            label: 'Victorian Cravat',   retailPrice: 14, hides: ['neck'] },
+  { id: 'scarf_trail',       label: 'Knitted Trail Scarf',retailPrice: 9,  hides: ['neck', 'chin'] },
+  { id: 'sheriff_medallion', label: 'Frontier Medallion', retailPrice: 15, hides: [] }
 ];
 
 export const SHIRT_STYLES = [
-  { id: 'eastern_henley',   label: 'Eastern Henley',      retailPrice: 5 },
-  { id: 'button_dress',     label: 'Dress Shirt',         retailPrice: 11 },
-  { id: 'plaid_flannel',    label: 'Plaid Flannel',       retailPrice: 9 },
-  { id: 'striped_saloon',   label: 'Striped Saloon',      retailPrice: 12 },
-  { id: 'bib_front',        label: 'Cavalry Bib Shirt',   retailPrice: 14 },
-  { id: 'pioneer_blouse',   label: 'Pioneer Blouse',      retailPrice: 12 },
-  { id: 'fringe_buckskin',  label: 'Buckskin Fringed',    retailPrice: 16 },
-  { id: 'union_suit',       label: 'Thermal Union',       retailPrice: 7 },
-  { id: 'sleeveless_trail', label: 'Sleeveless Ranch',    retailPrice: 6 },
-  { id: 'tunic_frontier',   label: 'Frontier Tunic',      retailPrice: 10 }
+  { id: 'eastern_henley',   label: 'Eastern Henley',      retailPrice: 5,  hides: [] },
+  { id: 'button_dress',     label: 'Dress Shirt',         retailPrice: 11, hides: [] },
+  { id: 'plaid_flannel',    label: 'Plaid Flannel',       retailPrice: 9,  hides: [] },
+  { id: 'striped_saloon',   label: 'Striped Saloon',      retailPrice: 12, hides: [] },
+  { id: 'bib_front',        label: 'Cavalry Bib Shirt',   retailPrice: 14, hides: [] },
+  { id: 'pioneer_blouse',   label: 'Pioneer Blouse',      retailPrice: 12, hides: [] },
+  { id: 'fringe_buckskin',  label: 'Buckskin Fringed',    retailPrice: 16, hides: [] },
+  { id: 'union_suit',       label: 'Thermal Union',       retailPrice: 7,  hides: [] },
+  { id: 'sleeveless_trail', label: 'Sleeveless Ranch',    retailPrice: 6,  hides: [] },
+  { id: 'tunic_frontier',   label: 'Frontier Tunic',      retailPrice: 10, hides: [] }
 ];
 
 export const VEST_STYLES = [
-  { id: 'none',            label: 'None',               retailPrice: 0 },
-  { id: 'tailored_vest',   label: 'Tailored Waistcoat', retailPrice: 16 },
-  { id: 'leather_vest',    label: 'Laced Leather Vest', retailPrice: 15 },
-  { id: 'sheepskin_vest',  label: 'Shearling Vest',     retailPrice: 19 },
-  { id: 'double_breasted', label: 'Riverboat Brocade',  retailPrice: 22 },
-  { id: 'quilted_vest',    label: 'Quilted Trail Vest', retailPrice: 14 },
-  { id: 'corset_bodice',   label: 'Pioneer Bodice',     retailPrice: 16 }
+  { id: 'none',            label: 'None',               retailPrice: 0,  hides: [] },
+  { id: 'tailored_vest',   label: 'Tailored Waistcoat', retailPrice: 16, hides: ['shirt'] },
+  { id: 'leather_vest',    label: 'Laced Leather Vest', retailPrice: 15, hides: ['shirt'] },
+  { id: 'sheepskin_vest',  label: 'Shearling Vest',     retailPrice: 19, hides: ['shirt'] },
+  { id: 'double_breasted', label: 'Riverboat Brocade',  retailPrice: 22, hides: ['shirt'] },
+  { id: 'quilted_vest',    label: 'Quilted Trail Vest', retailPrice: 14, hides: ['shirt'] },
+  { id: 'corset_bodice',   label: 'Pioneer Bodice',     retailPrice: 16, hides: ['shirt'] }
 ];
 
 export const COAT_STYLES = [
-  { id: 'none',            label: 'None',               retailPrice: 0 },
-  { id: 'duster_coat',     label: 'Riding Duster',      retailPrice: 28 },
-  { id: 'frontier_poncho', label: 'Serape Poncho',      retailPrice: 22 },
-  { id: 'frock_coat',      label: 'Victorian Frock',    retailPrice: 32 },
-  { id: 'tailcoat',        label: 'Swallowtail Coat',   retailPrice: 36 },
-  { id: 'ranch_jacket',    label: 'Ranch Jacket',       retailPrice: 20 },
-  { id: 'shearling_coat',  label: 'Mountain Shearling', retailPrice: 34 },
-  { id: 'buckskin_coat',   label: 'Fringed Scout Coat', retailPrice: 26 },
-  { id: 'cavalry_coat',    label: 'Cavalry Tunic Coat', retailPrice: 30 },
-  { id: 'shawl_wrap',      label: 'Woven Frontier Shawl', retailPrice: 14 },
-  { id: 'cape_drifter',    label: 'Drifter Mantle',     retailPrice: 24 }
+  { id: 'none',            label: 'None',               retailPrice: 0,  hides: [] },
+  { id: 'duster_coat',     label: 'Riding Duster',      retailPrice: 28, hides: ['shirt', 'vest', 'build'] },
+  { id: 'frontier_poncho', label: 'Serape Poncho',      retailPrice: 22, hides: ['shirt', 'vest', 'build'] },
+  { id: 'frock_coat',      label: 'Victorian Frock',    retailPrice: 32, hides: ['shirt'] },
+  { id: 'tailcoat',        label: 'Swallowtail Coat',   retailPrice: 36, hides: ['shirt'] },
+  { id: 'ranch_jacket',    label: 'Ranch Jacket',       retailPrice: 20, hides: ['shirt'] },
+  { id: 'shearling_coat',  label: 'Mountain Shearling', retailPrice: 34, hides: ['shirt', 'vest', 'build'] },
+  { id: 'buckskin_coat',   label: 'Fringed Scout Coat', retailPrice: 26, hides: ['shirt', 'vest'] },
+  { id: 'cavalry_coat',    label: 'Cavalry Tunic Coat', retailPrice: 30, hides: ['shirt', 'vest'] },
+  { id: 'shawl_wrap',      label: 'Woven Frontier Shawl', retailPrice: 14, hides: ['shirt', 'build'] },
+  { id: 'cape_drifter',    label: 'Drifter Mantle',     retailPrice: 24, hides: ['shirt', 'vest', 'build'] }
 ];
 
 export const GLOVE_STYLES = [
-  { id: 'none',              label: 'Bare Hands',         retailPrice: 0 },
-  { id: 'riding_gloves',     label: 'Riding Gloves',      retailPrice: 8 },
-  { id: 'gauntlet_gloves',   label: 'Cowboy Gauntlets',   retailPrice: 13 },
-  { id: 'fingerless_gloves', label: 'Outlaw Fingerless',  retailPrice: 7 },
-  { id: 'leather_bracers',   label: 'Laced Bracers',      retailPrice: 9 }
+  { id: 'none',              label: 'Bare Hands',         retailPrice: 0,  hides: [] },
+  { id: 'riding_gloves',     label: 'Riding Gloves',      retailPrice: 8,  hides: ['hands'] },
+  { id: 'gauntlet_gloves',   label: 'Cowboy Gauntlets',   retailPrice: 13, hides: ['hands'] },
+  { id: 'fingerless_gloves', label: 'Outlaw Fingerless',  retailPrice: 7,  hides: [] },
+  { id: 'leather_bracers',   label: 'Laced Bracers',      retailPrice: 9,  hides: [] }
 ];
 
 export const BELT_STYLES = [
-  { id: 'plain_belt',        label: 'Plain Leather Belt', retailPrice: 4 },
-  { id: 'gunbelt_single',    label: 'Single Gunbelt',     retailPrice: 16 },
-  { id: 'gunbelt_dual',      label: 'Twin Gunslinger',    retailPrice: 24 },
-  { id: 'bandolier',         label: 'Chest Bandolier',    retailPrice: 18 },
-  { id: 'gunbelt_bandolier', label: 'Outlaw Full Rig',    retailPrice: 30 },
-  { id: 'sash_vaquero',      label: 'Vaquero Waist Sash', retailPrice: 10 },
-  { id: 'suspenders',        label: 'Trail Suspenders',   retailPrice: 8 }
+  { id: 'plain_belt',        label: 'Plain Leather Belt', retailPrice: 4,  hides: [] },
+  { id: 'gunbelt_single',    label: 'Single Gunbelt',     retailPrice: 16, hides: [] },
+  { id: 'gunbelt_dual',      label: 'Twin Gunslinger',    retailPrice: 24, hides: [] },
+  { id: 'bandolier',         label: 'Chest Bandolier',    retailPrice: 18, hides: [] },
+  { id: 'gunbelt_bandolier', label: 'Outlaw Full Rig',    retailPrice: 30, hides: [] },
+  { id: 'sash_vaquero',      label: 'Vaquero Waist Sash', retailPrice: 10, hides: [] },
+  { id: 'suspenders',        label: 'Trail Suspenders',   retailPrice: 8,  hides: [] }
 ];
 
 export const PANTS_STYLES = [
-  { id: 'frontier_trousers', label: 'Canvas Trousers',    retailPrice: 6 },
-  { id: 'denim_work',        label: 'Indigo Work Denim',  retailPrice: 10 },
-  { id: 'striped_trousers',  label: 'Pinstripe Slacks',   retailPrice: 14 },
-  { id: 'leather_chaps',     label: 'Batwing Chaps',      retailPrice: 20 },
-  { id: 'woolly_chaps',      label: 'Angora Woolly Chaps',retailPrice: 24 },
-  { id: 'buckskin_leggings', label: 'Fringed Buckskin',   retailPrice: 16 },
-  { id: 'cavalry_breeches',  label: 'Cavalry Breeches',   retailPrice: 15 },
-  { id: 'riding_skirt',      label: 'Divided Riding Skirt', retailPrice: 16 },
-  { id: 'pioneer_skirt',     label: 'Prairie Trail Skirt',  retailPrice: 14 }
+  { id: 'frontier_trousers', label: 'Canvas Trousers',    retailPrice: 6,  hides: [] },
+  { id: 'denim_work',        label: 'Indigo Work Denim',  retailPrice: 10, hides: [] },
+  { id: 'striped_trousers',  label: 'Pinstripe Slacks',   retailPrice: 14, hides: [] },
+  { id: 'leather_chaps',     label: 'Batwing Chaps',      retailPrice: 20, hides: ['pants'] },
+  { id: 'woolly_chaps',      label: 'Angora Woolly Chaps',retailPrice: 24, hides: ['pants'] },
+  { id: 'buckskin_leggings', label: 'Fringed Buckskin',   retailPrice: 16, hides: [] },
+  { id: 'cavalry_breeches',  label: 'Cavalry Breeches',   retailPrice: 15, hides: [] },
+  { id: 'riding_skirt',      label: 'Divided Riding Skirt', retailPrice: 16, hides: ['legs'] },
+  { id: 'pioneer_skirt',     label: 'Prairie Trail Skirt',  retailPrice: 14, hides: ['legs'] }
 ];
 
 export const BOOT_STYLES = [
-  { id: 'ankle_boots',   label: 'Work Boots',        retailPrice: 8 },
-  { id: 'cowboy_boots',  label: 'Western Boots',     retailPrice: 16 },
-  { id: 'cowboy_spurs',  label: 'Boots & Spurs',     retailPrice: 22 },
-  { id: 'cavalry_boots', label: 'Tall Cavalry',      retailPrice: 20 },
-  { id: 'moccasins',     label: 'Buckskin Moccasins',retailPrice: 11 },
-  { id: 'lace_brogans',  label: 'Victorian Lace-Up', retailPrice: 15 },
-  { id: 'miner_boots',   label: 'Heavy Miner Boots', retailPrice: 14 }
+  { id: 'ankle_boots',   label: 'Work Boots',        retailPrice: 8,  hides: [] },
+  { id: 'cowboy_boots',  label: 'Western Boots',     retailPrice: 16, hides: [] },
+  { id: 'cowboy_spurs',  label: 'Boots & Spurs',     retailPrice: 22, hides: [] },
+  { id: 'cavalry_boots', label: 'Tall Cavalry',      retailPrice: 20, hides: [] },
+  { id: 'moccasins',     label: 'Buckskin Moccasins',retailPrice: 11, hides: [] },
+  { id: 'lace_brogans',  label: 'Victorian Lace-Up', retailPrice: 15, hides: [] },
+  { id: 'miner_boots',   label: 'Heavy Miner Boots', retailPrice: 14, hides: [] }
 ];
 
 // ============================================================================
@@ -500,12 +500,89 @@ function findColorName(hex, palettes) {
   return '';
 }
 
+const SLOT_LIST_MAP = {
+  hat: HAT_STYLES,
+  eyewear: EYEWEAR_STYLES,
+  neckwear: NECKWEAR_STYLES,
+  shirt: SHIRT_STYLES,
+  vest: VEST_STYLES,
+  coat: COAT_STYLES,
+  gloves: GLOVE_STYLES,
+  belt: BELT_STYLES,
+  pants: PANTS_STYLES,
+  boots: BOOT_STYLES
+};
+
+export const CONCEALMENT_LABELS = Object.freeze({
+  beard: 'Beard',
+  lower_face: 'Lower Face',
+  scar_lower: 'Cheek/Chin Scars',
+  eyes: 'Eyes',
+  eye_one: 'One Eye',
+  brow: 'Brow / Forehead',
+  hair: 'Hair',
+  hair_crown: 'Hair Crown',
+  chin: 'Chin',
+  neck: 'Neck',
+  build: 'Build Silhouette',
+  shirt: 'Shirt',
+  vest: 'Vest',
+  hands: 'Hands',
+  pants: 'Trousers',
+  legs: 'Legs'
+});
+
+/**
+ * Returns the `hides` attribute array for a specific garment slot + style ID.
+ */
+export function getGarmentHides(slot, styleId) {
+  const list = SLOT_LIST_MAP[slot];
+  if (!list || !styleId || styleId === 'none') return [];
+  const found = list.find((x) => x.id === styleId);
+  return Array.isArray(found?.hides) ? found.hides : [];
+}
+
+/**
+ * Computes the complete Set of physical & clothing traits concealed by an outfit.
+ * Directly drives Witness observation filtering and disguise effectiveness.
+ */
+export function computeOutfitConcealment(rawOutfit) {
+  const o = sanitizeOutfit(rawOutfit);
+  const hidden = new Set();
+  for (const [slot, list] of Object.entries(SLOT_LIST_MAP)) {
+    const id = o[slot];
+    if (!id || id === 'none') continue;
+    const item = list.find((x) => x.id === id);
+    if (item && Array.isArray(item.hides)) {
+      for (let i = 0; i < item.hides.length; i++) {
+        hidden.add(item.hides[i]);
+      }
+    }
+  }
+  return hidden;
+}
+
+export function formatConcealmentTags(hidesIterable) {
+  const out = [];
+  if (!hidesIterable) return out;
+  for (const tag of hidesIterable) {
+    const lbl = CONCEALMENT_LABELS[tag];
+    if (lbl && !out.includes(lbl)) out.push(lbl);
+  }
+  return out;
+}
+
+export function findClothingColorName(hex, palettes = [CLOTH_PALETTE_MAIN, LEATHER_PALETTE, ACCENT_PALETTE]) {
+  return findColorName(hex, palettes);
+}
+
 /**
  * Generates concise clothing phrases for the NPC Witness & Disguise system (AGENTS.md §2).
- * Wearing a hat, face mask, poncho, or duster visibly changes how witnesses describe you!
+ * Respects garment `hides` attributes so outer coats/ponchos obscure inner vests/shirts!
  */
 export function describeOutfitForWitness(rawOutfit) {
   const o = sanitizeOutfit(rawOutfit);
+  const hidden = computeOutfitConcealment(o);
   const parts = [];
 
   if (o.eyewear === 'bandana_mask') {
@@ -526,9 +603,16 @@ export function describeOutfitForWitness(rawOutfit) {
     const ct = COAT_STYLES.find((x) => x.id === o.coat);
     const c = findColorName(o.coatColor, [CLOTH_PALETTE_MAIN, LEATHER_PALETTE]);
     if (ct) parts.push(`${c ? `${c} ` : ''}${ct.label.toLowerCase()}`);
-  } else if (o.vest !== 'none') {
+  }
+  if (o.vest !== 'none' && !hidden.has('vest')) {
     const v = VEST_STYLES.find((x) => x.id === o.vest);
-    if (v) parts.push(v.label.toLowerCase());
+    const c = findColorName(o.vestColor, [CLOTH_PALETTE_MAIN, LEATHER_PALETTE]);
+    if (v) parts.push(`${c ? `${c} ` : ''}${v.label.toLowerCase()}`);
+  }
+  if (o.coat === 'none' && o.vest === 'none' && !hidden.has('shirt')) {
+    const s = SHIRT_STYLES.find((x) => x.id === o.shirt);
+    const c = findColorName(o.shirtColor, [CLOTH_PALETTE_MAIN]);
+    if (s) parts.push(`${c ? `${c} ` : ''}${s.label.toLowerCase()}`);
   }
 
   return parts;

@@ -12,6 +12,8 @@ import {
   createEnterableBuilding
 } from './buildingHelpers.js';
 import {
+  addBarberPole,
+  addBarberStation,
   addBarrel,
   addBed,
   addCampfire,
@@ -28,8 +30,10 @@ import {
   addPotbellyStove,
   addStockedShelf,
   addTableAndChairs,
+  registerBarberShopInteractable,
   registerOutfitterShopInteractable,
-  registerProvisionsShopInteractable
+  registerProvisionsShopInteractable,
+  registerWantedBoardInteractable
 } from './interiorProps.js';
 import {
   addChurchSteeple,
@@ -600,6 +604,63 @@ export function buildIndustrialPortCity(scene, lighting, colliders = [], {
     cityGroup.add(g);
   }
 
+  // --- HERO 7: ENTERABLE BARBER & SHAVING PARLOR (Right on Main Cobblestone Ave!) ---
+  {
+    const lx = isNorthernPort ? 7.5 : -16.8;
+    const lz = -13.8;
+    const b = createEnterableBuilding({
+      width: 8.6,
+      depth: 8.8,
+      wallHeight: 3.7,
+      porchDepth: 1.6,
+      wallMat: isNorthernPort ? m.woodWhite : m.woodClapboard,
+      trimMat: isNorthernPort ? m.woodBlueClapboard : m.woodDark,
+      roofMat: m.slateRoof,
+      foundationMat: m.limestone,
+      porchMat: m.sidewalk,
+      roofStyle: 'pitched',
+      falseFront: true,
+      falseFrontHeight: 1.25,
+      mats: m,
+      lighting,
+      colliders,
+      walkableSurfaces,
+      x: wx(lx),
+      y: wy(lx, lz),
+      z: wz(lz),
+      rotY: 0,
+      signTitle: isNorthernPort ? 'HALCYON BARBER PARLOR' : 'MERRICK BARBER SHOP',
+      signSubtitle: 'SHAVES · HAIRCUTS · TONICS',
+      signColors: { bg: '#201816', border: '#d9a45b', text: '#faf0dc' },
+      windows: { back: [0], left: [0], right: [0] },
+      openFrontDoors: 'ajar'
+    });
+    const g = b.group;
+    const fy = b.floorY;
+    addBarberStation(g, m, 0.2, fy, -1.6, { rotY: 0, colliders });
+    addBarberStation(g, m, -2.6, fy, -1.6, { rotY: 0, colliders });
+    addBox(g, 2.8, 0.025, 2.0, m.rugRed, 0.2, fy + 0.06, 1.4, { cast: false });
+    addPotbellyStove(g, m, lighting, 3.2, fy, -2.8, { colliders });
+    addStockedShelf(g, m, 3.65, fy, 0.4, { width: 2.8, rotY: -Math.PI / 2, style: 'store', colliders });
+    addLantern(g, m, lighting, 0.0, fy + b.wallHeight - 0.55, 0.2, { intensity: 11, distance: 12, alwaysOn: true });
+    addBarberPole(cityGroup, m, wx(lx - 3.6), wy(lx - 3.6, lz + 5.6) + 0.16, wz(lz + 5.6), { colliders });
+    registerBarberShopInteractable(interactables, g, {
+      id: `barber_${settlementId}`,
+      title: isNorthernPort ? 'Halcyon Barber & Shaving Parlor' : 'Merrick Tonsorial & Barber Shop',
+      settlementId,
+      settlementName: name,
+      localX: 0.2,
+      localY: fy,
+      localZ: -0.6,
+      standLocalX: 0.2,
+      standLocalY: fy,
+      standLocalZ: 1.5,
+      localFaceYaw: 0,
+      radius: 3.1
+    });
+    cityGroup.add(g);
+  }
+
   // =========================================================================
   // 3. DENSE EASTERN FILLER / FACADE BUILDINGS (Distinct Palettes & Layouts per Port City!)
   // =========================================================================
@@ -613,7 +674,6 @@ export function buildIndustrialPortCity(scene, lighting, colliders = [], {
         { lx: -22.5, lz: -25.8, rotY: Math.PI, w: 14.5, d: 8.6, stories: 2, wall: m.limestone, trim: m.stone, roof: 'flat_parapet', awning: m.clothGreen, title: 'CAPE BOARDING HOUSE', seed: 104 },
 
         // Center-North Block (flanking The Albatross Inn at lx=22 & facing Rail Ave)
-        { lx: 7.5, lz: -13.8, rotY: 0, w: 9.0, d: 9.2, stories: 2, wall: m.woodWhite, trim: m.woodDark, roof: 'pitched', awning: m.clothNavy, title: 'SALT & COD EXCHANGE', seed: 105 },
         { lx: 36.5, lz: -13.8, rotY: 0, w: 9.2, d: 9.2, stories: 3, wall: m.brickBrown, trim: m.limestone, roof: 'mansard', awning: m.clothGreen, title: 'HALCYON APOTHECARY', seed: 106 },
         { lx: 13.5, lz: -25.8, rotY: Math.PI, w: 12.2, d: 8.6, stories: 2, wall: m.woodBlueClapboard, trim: m.woodWhite, roof: 'pitched', awning: m.clothNavy, title: 'THE NORTHERN CHRONICLE', sub: 'SHIPPING PRESS & TELEGRAPH', seed: 107 },
         { lx: 29.8, lz: -25.8, rotY: Math.PI, w: 14.0, d: 8.6, stories: 3, wall: m.limestone, trim: m.stone, roof: 'flat_parapet', title: 'TIMBER & FUR FACTORS', seed: 108 },
@@ -646,7 +706,6 @@ export function buildIndustrialPortCity(scene, lighting, colliders = [], {
     : [
         // West-North Block (flanking Outfitters & facing Rail Ave)
         { lx: -45.5, lz: -13.8, rotY: 0, w: 9.6, d: 9.4, stories: 3, wall: m.brickBrown, trim: m.limestone, roof: 'flat_parapet', awning: m.clothNavy, title: 'MERRICK TAILORS', sub: 'COATS · BOOTS · HATS', seed: 1 },
-        { lx: -16.8, lz: -13.8, rotY: 0, w: 9.2, d: 9.4, stories: 2, wall: m.woodClapboard, trim: m.woodDark, roof: 'pitched', awning: m.clothGreen, title: 'CLOCK & WATCH SHOP', sub: 'REPAIRS & OPTICS', seed: 2 },
         { lx: -40.5, lz: -25.8, rotY: Math.PI, w: 13.0, d: 8.6, stories: 2, wall: m.brickRed, trim: m.limestone, roof: 'flat_parapet', hasShop: false, seed: 3 },
         { lx: -22.5, lz: -25.8, rotY: Math.PI, w: 14.5, d: 8.6, stories: 3, wall: m.brickBrown, trim: m.limestone, roof: 'mansard', awning: m.clothRed, title: 'RAILWAY BOARDING HOUSE', seed: 4 },
 
@@ -882,7 +941,19 @@ export function buildIndustrialPortCity(scene, lighting, colliders = [], {
   addNewsstandRack(cityGroup, m, wx(-9.6), 0.16, wz(-7.5), 0, { colliders });
   addNewsstandRack(cityGroup, m, wx(13.5), 0.0, wz(-30.8), Math.PI, { colliders });
   addNoticeBoard(cityGroup, m, wx(76.2), 0.16, wz(-7.6), -0.25, { colliders });
+  registerWantedBoardInteractable(interactables, wx(76.2), 0.16, wz(-7.6), {
+    id: `wanted_board_main_${settlementId}`,
+    title: `${name} Marshal Notice Board`,
+    settlementId,
+    settlementName: name
+  });
   addNoticeBoard(cityGroup, m, wx(85.2), 0.18, wz(-9.6), -Math.PI / 2, { colliders });
+  registerWantedBoardInteractable(interactables, wx(85.2), 0.18, wz(-9.6), {
+    id: `wanted_board_harbor_${settlementId}`,
+    title: `${name} Harbor Notice Board`,
+    settlementId,
+    settlementName: name
+  });
   // Intersection directional street signposts
   addStreetSignPost(cityGroup, m, wx(-9.2), 0.16, wz(-6.2), 0, { colliders });
   addStreetSignPost(cityGroup, m, wx(43.2), 0.16, wz(6.2), Math.PI / 2, { colliders });

@@ -161,6 +161,10 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
     if (effects.standoffAction && npcHydrator) {
       if (effects.standoffAction === 'stand_down') {
         npcHydrator.resolveStandoff('stood_down');
+      } else if (effects.standoffAction === 'paid_bounty') {
+        npcHydrator.resolveStandoff('paid_bounty');
+      } else if (effects.standoffAction === 'bluffed') {
+        npcHydrator.resolveStandoff('bluffed');
       } else if (effects.standoffAction === 'buy_time') {
         npcHydrator.extendStandoffPatience(4.5);
       } else if (effects.standoffAction === 'escalate') {
@@ -347,13 +351,24 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
     renderDialogueCard(session, ent);
   };
 
-  // NPC-Initiated Standoff Hooks (Town Marshals, Guards & Armed Locals challenging a drawn firearm!)
+  // NPC-Initiated Standoff Hooks (Town Marshals, Wanted Confrontations & Armed Locals!)
   if (npcHydrator) {
-    npcHydrator.onStandoffStart = ({ leadEnt, backupEnts = [], patience = 10, maxPatience = 10 }) => {
+    npcHydrator.onStandoffStart = ({
+      leadEnt,
+      backupEnts = [],
+      patience = 10,
+      maxPatience = 10,
+      isWantedConfrontation = false,
+      witnessMatch = null,
+      bounty = 0
+    }) => {
       if (!npcCard || !leadEnt || controller.isInPortraitMode()) return;
       const session = startNpcStandoffDialogue({
         ent: leadEnt,
         backupCount: backupEnts.length,
+        isWantedConfrontation,
+        witnessMatch,
+        bounty,
         npcSim,
         memoryStore: dialogueDeps.npcMemory,
         playerVisible: getPlayerSnapshot(),
@@ -363,25 +378,27 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
       activeDialogue = { ent: leadEnt, session, timer: maxPatience + 6.0 };
       document.body.classList.add('npc-dialogue-active');
       if (npcStandoffLabel) {
-        npcStandoffLabel.textContent =
-          backupEnts.length > 0
+        npcStandoffLabel.textContent = isWantedConfrontation
+          ? `Wanted Warrant · Marshal Confrontation`
+          : (backupEnts.length > 0
             ? `Standoff · ${backupEnts.length + 1} Guns On You`
-            : 'Standoff · Armed Local Watching';
+            : 'Standoff · Armed Local Watching');
       }
       if (npcStandoffTimer) npcStandoffTimer.textContent = `${patience.toFixed(1)}s`;
       if (npcStandoffFill) npcStandoffFill.style.width = `${Math.max(0, Math.min(100, (patience / maxPatience) * 100))}%`;
       renderDialogueCard(session, leadEnt);
     };
 
-    npcHydrator.onStandoffUpdate = ({ backupCount = 0, patience = 0, maxPatience = 10 }) => {
+    npcHydrator.onStandoffUpdate = ({ backupCount = 0, patience = 0, maxPatience = 10, isWantedConfrontation = false }) => {
       if (!activeDialogue?.session?.isStandoff || activeDialogue.session.ended) return;
       activeDialogue.session.backupCount = backupCount;
       activeDialogue.timer = Math.max(activeDialogue.timer, patience + 3.0);
       if (npcStandoffLabel) {
-        npcStandoffLabel.textContent =
-          backupCount > 0
+        npcStandoffLabel.textContent = isWantedConfrontation
+          ? 'Wanted Warrant · Marshal Confrontation'
+          : (backupCount > 0
             ? `Standoff · ${backupCount + 1} Guns On You`
-            : 'Standoff · Armed Local Watching';
+            : 'Standoff · Armed Local Watching');
       }
       if (npcStandoffTimer) npcStandoffTimer.textContent = `${patience.toFixed(1)}s`;
       if (npcStandoffFill) {
@@ -392,7 +409,7 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
     npcHydrator.onStandoffEnd = ({ reason, leadEnt, backupCount = 0 }) => {
       if (!activeDialogue?.session?.isStandoff) return;
       if (activeDialogue.session.ended) {
-        // Already ended via player clicking [1] or [3]
+        // Already ended via player clicking a choice
         if (npcStandoffWrap) npcStandoffWrap.classList.remove('visible');
         if (npcCard) npcCard.classList.remove('standoff-mode');
         return;
@@ -402,7 +419,9 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
       activeDialogue.session.ended = true;
       activeDialogue.session.choices = [];
 
-      if (reason === 'stood_down') {
+      if (reason === 'holdup_seized') {
+        closeNpcDialogue({ clearTalking: false });
+      } else if (reason === 'stood_down') {
         activeDialogue.session.speech =
           backupCount > 0
             ? `"Smartest move you could make. Stand down, folks—keep your eyes open though."`
@@ -719,6 +738,129 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
       }
 
       topoMap.update(dt);
-    }
+    },
+    openWantedBoard: (board) => {
+      const modal = document.getElementById('wanted-board-modal');
+      if (!modal || !board) return;
+      if (document.pointerLockElement) document.exitPointerLock?.();
+      controller.keys?.clear();
+      const sId = board.settlementId || null;
+      const sName = board.settlementName || 'Frontier Town';
+      const simDays = npcSim?.simDays || 1.0;
+      const snap = getPlayerSnapshot();
+      const reports = dialogueDeps.npcMemory?.getReportsKnownAt?.({
+        settlementId: sId,
+        locationName: sName,
+        simDays
+      }) || [];
+      const matchEval = dialogueDeps.npcMemory?.evaluateWitnessMatch?.({
+        settlementId: sId,
+        locationName: sName,
+        playerVisible: snap,
+        simDays
+      });
+      const localNews = npcSim?.getKnownEventsForSettlement?.(sId) || [];
+
+      modal.innerHTML = '';
+      const dlg = document.createElement('div');
+      dlg.className = 'frontier-dialog';
+      const head = document.createElement('div');
+      head.className = 'frontier-dialog-head';
+      head.innerHTML = `<div><h2>${board.title || `${sName} Notice Board`}</h2><div class="frontier-dialog-sub">Only witness flyers & frontier news that have physically arrived in ${sName} appear here</div></div>`;
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'topo-btn';
+      closeBtn.textContent = 'Close (Esc)';
+      const closeBoard = () => {
+        modal.classList.remove('visible');
+        modal.setAttribute('aria-hidden', 'true');
+        document.body.classList.remove('modal-active');
+        if (!controller.isInPortraitMode()) controller.requestPointerLock();
+      };
+      closeBtn.addEventListener('click', closeBoard);
+      head.appendChild(closeBtn);
+
+      const body = document.createElement('div');
+      body.className = 'frontier-dialog-body';
+
+      // Disguise / Recognition Check Banner
+      const banner = document.createElement('div');
+      banner.className = 'frontier-assayer-banner';
+      const matchText = matchEval
+        ? `⚠ Your current look matches a posted description here (${Math.round(matchEval.confidence * 100)}% — ${matchEval.tier.toUpperCase()}). Matched: ${matchEval.matchedTraits.join(', ') || 'general silhouette'}. Swap coat/hat at an Outfitter or shave/cut hair at a Barber!`
+        : (reports.length > 0
+          ? `✓ Your current appearance does not match the flyers posted in ${sName}.`
+          : `All quiet in ${sName} — no active wanted flyers have reached this board.`);
+      banner.innerHTML = `<div><div class="frontier-assayer-title">Your Current Appearance</div><div class="frontier-assayer-sub">${snap.fullDescription}<br /><strong style="color:${matchEval ? '#ff988a' : '#a6ebb4'};">${matchText}</strong></div></div>`;
+      body.appendChild(banner);
+
+      // Posted Wanted Flyers
+      const secW = document.createElement('div');
+      secW.style.marginTop = '12px';
+      secW.innerHTML = `<div style="font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#f1c681;margin-bottom:8px;">Posted Wanted Descriptions (${reports.length})</div>`;
+      if (reports.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'frontier-tip-box';
+        empty.textContent = `No criminal descriptions are currently posted in ${sName}. Crimes committed far away won't appear here until caravans, travelers, or marshals carry word.`;
+        secW.appendChild(empty);
+      } else {
+        const grid = document.createElement('div');
+        grid.className = 'frontier-item-grid';
+        for (const rep of reports) {
+          const card = document.createElement('div');
+          card.className = 'frontier-item-card';
+          card.innerHTML =
+            `<div class="frontier-item-top"><div class="frontier-item-name">WANTED · ${rep.crimeLabel.toUpperCase()}</div><div class="frontier-item-price">$${rep.bounty}</div></div>` +
+            `<div class="frontier-item-desc"><strong>Witness Description:</strong> ${rep.description}</div>` +
+            `<div class="frontier-item-foot"><span class="frontier-item-owned">Origin: ${rep.locationName}</span><span class="frontier-item-owned">Known in ${rep.knownSettlements.size} town(s)</span></div>`;
+          grid.appendChild(card);
+        }
+        secW.appendChild(grid);
+      }
+      body.appendChild(secW);
+
+      // Carried Frontier News arrived in this town
+      const secN = document.createElement('div');
+      secN.style.marginTop = '14px';
+      secN.innerHTML = `<div style="font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#f1c681;margin-bottom:8px;">Frontier Word Arrived in ${sName} (${localNews.length})</div>`;
+      if (localNews.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'frontier-tip-box';
+        empty.textContent = `No recent dispatches have arrived by caravan or steamer in ${sName} yet.`;
+        secN.appendChild(empty);
+      } else {
+        for (let i = 0; i < Math.min(6, localNews.length); i++) {
+          const ev = localNews[i];
+          const row = document.createElement('div');
+          row.className = 'frontier-tip-box';
+          row.style.marginBottom = '6px';
+          row.textContent = `[Day ${ev.day} · ${ev.clock}] ${ev.text}`;
+          secN.appendChild(row);
+        }
+      }
+      body.appendChild(secN);
+
+      dlg.append(head, body);
+      modal.appendChild(dlg);
+      modal.classList.add('visible');
+      modal.setAttribute('aria-hidden', 'false');
+      document.body.classList.add('modal-active');
+
+      const onKey = (e) => {
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          window.removeEventListener('keydown', onKey);
+          closeBoard();
+        }
+      };
+      window.addEventListener('keydown', onKey);
+      modal.onclick = (e) => {
+        if (e.target === modal) {
+          window.removeEventListener('keydown', onKey);
+          closeBoard();
+        }
+      };
+    },
+    isWantedBoardOpen: () => Boolean(document.getElementById('wanted-board-modal')?.classList.contains('visible'))
   };
 }

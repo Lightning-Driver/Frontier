@@ -711,3 +711,152 @@ export function registerProvisionsShopInteractable(interactables, buildingGroup,
     radius
   });
 }
+
+/**
+ * Classic 1865 Red-White-Navy Striped Barber Pole mounted beside a Barber Shop entrance.
+ */
+export function addBarberPole(parent, mats, x, y, z, { colliders = null } = {}) {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  parent.add(g);
+
+  const wood = mats.woodDark;
+  const brass = mats.brass || mats.iron;
+  const red = mats.clothRed || mats.rugRed;
+  const white = mats.woodWhite || mats.clothCream;
+  const blue = mats.clothNavy || mats.rugBlue;
+
+  // Base pedestal & brass finial cap
+  addBox(g, 0.34, 0.28, 0.34, wood, 0, 0.14, 0);
+  const segH = 0.26;
+  const stripeMats = [red, white, blue, white, red, white];
+  for (let i = 0; i < stripeMats.length; i++) {
+    const seg = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, segH, 10), stripeMats[i]);
+    seg.position.y = 0.28 + segH * (i + 0.5);
+    seg.castShadow = true;
+    g.add(seg);
+  }
+  const topCap = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.12, 0.08, 10), brass);
+  topCap.position.y = 1.88;
+  g.add(topCap);
+  const finial = new THREE.Mesh(new THREE.SphereGeometry(0.10, 10, 8), brass);
+  finial.position.y = 2.00;
+  g.add(finial);
+
+  addWorldCollider(colliders, g, 0, 1.0, 0, 0.42, 2.0, 0.42);
+}
+
+/**
+ * 1865 Oak & Leather Barber Chair, Brass Footrest, Wall Mirror & Shaving Basin Counter.
+ */
+export function addBarberStation(parent, mats, x, y, z, { rotY = 0, colliders = null } = {}) {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  g.rotation.y = rotY;
+  parent.add(g);
+
+  const wood = mats.woodDark;
+  const leather = mats.clothRed || mats.rugRed;
+  const brass = mats.brass || mats.iron;
+  const glass = mats.windowGlass || mats.limestone;
+
+  // 1. Swivel Oak & Crimson Leather Barber Chair (facing +Z toward mirror)
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.12, 10), mats.iron);
+  base.position.set(0, 0.06, 0.2);
+  g.add(base);
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.38, 8), brass);
+  stem.position.set(0, 0.28, 0.2);
+  g.add(stem);
+  // Cushioned seat, high padded backrest & armrests
+  addBox(g, 0.62, 0.14, 0.56, leather, 0, 0.52, 0.2);
+  addBox(g, 0.60, 0.72, 0.14, leather, 0, 0.90, -0.06, { rotX: -0.14 });
+  addBox(g, 0.24, 0.18, 0.10, leather, 0, 1.32, -0.12, { rotX: -0.1 }); // Headrest
+  addBox(g, 0.09, 0.08, 0.54, wood, -0.32, 0.72, 0.22);
+  addBox(g, 0.09, 0.08, 0.54, wood, 0.32, 0.72, 0.22);
+  // Brass footrest
+  addBox(g, 0.42, 0.04, 0.18, brass, 0, 0.18, 0.62);
+
+  // 2. Back Shaving Counter, Porcelain Basin & Wall Mirror (behind at z = -1.15)
+  addBox(g, 2.2, 0.88, 0.58, wood, 0, 0.44, -1.15);
+  addBox(g, 2.28, 0.06, 0.64, mats.limestone || mats.woodWarm, 0, 0.90, -1.15);
+  // Porcelain hot-water washbasin + tonic bottles
+  const basin = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 0.14, 10), mats.woodWhite || mats.clothCream);
+  basin.position.set(0, 0.99, -1.12);
+  g.add(basin);
+  for (let i = -2; i <= 2; i++) {
+    if (i === 0) continue;
+    const btl = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.18, 6), i % 2 === 0 ? mats.clothGreen : mats.clothBlue);
+    btl.position.set(i * 0.34, 1.02, -1.24);
+    g.add(btl);
+  }
+  // Tall Oak-Framed Barber Mirror
+  addBox(g, 1.65, 1.24, 0.08, wood, 0, 1.72, -1.40);
+  addBox(g, 1.48, 1.08, 0.04, glass, 0, 1.72, -1.36);
+
+  addWorldCollider(colliders, g, 0, 0.65, 0.15, 0.76, 1.35, 0.85);
+  addWorldCollider(colliders, g, 0, 0.55, -1.15, 2.25, 1.1, 0.65);
+}
+
+/**
+ * Registers a world-space Barber & Shaving Parlor trigger from building-local coordinates.
+ */
+export function registerBarberShopInteractable(interactables, buildingGroup, {
+  id,
+  title,
+  settlementId = '',
+  settlementName,
+  localX,
+  localY,
+  localZ,
+  standLocalX,
+  standLocalY,
+  standLocalZ,
+  localFaceYaw = 0,
+  radius = 3.2
+}) {
+  if (!interactables) return;
+  buildingGroup.updateMatrixWorld(true);
+  const triggerWorld = new THREE.Vector3(localX, localY, localZ).applyMatrix4(buildingGroup.matrixWorld);
+  const standWorld = new THREE.Vector3(standLocalX, standLocalY, standLocalZ).applyMatrix4(buildingGroup.matrixWorld);
+  const worldFaceYaw = (buildingGroup.rotation.y || 0) + localFaceYaw;
+
+  interactables.push({
+    id,
+    type: 'barber_shop',
+    title,
+    settlementId,
+    settlementName,
+    x: triggerWorld.x,
+    y: triggerWorld.y,
+    z: triggerWorld.z,
+    standX: standWorld.x,
+    standY: standWorld.y,
+    standZ: standWorld.z,
+    faceYaw: worldFaceYaw,
+    radius
+  });
+}
+
+/**
+ * Registers an interactive Wanted & Frontier Notice Board at world coordinates.
+ */
+export function registerWantedBoardInteractable(interactables, x, y, z, {
+  id,
+  title,
+  settlementId = '',
+  settlementName = 'Frontier Town',
+  radius = 3.0
+}) {
+  if (!interactables) return;
+  interactables.push({
+    id,
+    type: 'wanted_board',
+    title,
+    settlementId,
+    settlementName,
+    x,
+    y,
+    z,
+    radius
+  });
+}

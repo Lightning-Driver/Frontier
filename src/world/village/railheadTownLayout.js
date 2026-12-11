@@ -12,6 +12,8 @@ import {
   createEnterableBuilding
 } from './buildingHelpers.js';
 import {
+  addBarberPole,
+  addBarberStation,
   addBarrel,
   addBed,
   addCounter,
@@ -26,8 +28,10 @@ import {
   addPotbellyStove,
   addStockedShelf,
   addTableAndChairs,
+  registerBarberShopInteractable,
   registerOutfitterShopInteractable,
-  registerProvisionsShopInteractable
+  registerProvisionsShopInteractable,
+  registerWantedBoardInteractable
 } from './interiorProps.js';
 import {
   addChurchSteeple,
@@ -543,6 +547,61 @@ export function buildRailheadTown(scene, lighting, colliders = [], {
     townGroup.add(g);
   }
 
+  // --- HERO 6: ENTERABLE BARBER & SHAVING PARLOR ---
+  {
+    const lx = -37.5 * xf;
+    const lz = 13.6;
+    const b = createEnterableBuilding({
+      width: 9.0,
+      depth: 8.4,
+      wallHeight: 3.6,
+      porchDepth: 1.6,
+      wallMat: cfg.style === 'lakeside' ? m.woodWhite : cfg.style === 'plains_cattle' ? m.adobeOchre : m.woodClapboard,
+      trimMat: m.woodDark,
+      roofMat: cfg.depotRoof,
+      porchMat: m.woodWeathered,
+      roofStyle: 'pitched',
+      falseFront: true,
+      falseFrontHeight: 1.2,
+      mats: m,
+      lighting,
+      colliders,
+      walkableSurfaces,
+      x: wx(lx),
+      y: wy(lx, lz),
+      z: wz(lz),
+      rotY: Math.PI,
+      signTitle: `${name.toUpperCase()} BARBER`,
+      signSubtitle: 'SHAVES · HAIRCUTS · TONICS',
+      signColors: { bg: '#221916', border: '#d9a45b', text: '#faf0dc' },
+      windows: { back: [0], left: [0], right: [0] },
+      openFrontDoors: 'ajar'
+    });
+    const g = b.group;
+    const fy = b.floorY;
+    addBarberStation(g, m, 0.2, fy, -1.5, { rotY: 0, colliders });
+    addBarberStation(g, m, -2.5, fy, -1.5, { rotY: 0, colliders });
+    addBox(g, 2.8, 0.025, 2.0, m.rugRed, 0.2, fy + 0.06, 1.3, { cast: false });
+    addPotbellyStove(g, m, lighting, 3.2, fy, -2.6, { colliders });
+    addLantern(g, m, lighting, 0.0, fy + b.wallHeight - 0.55, 0.2, { intensity: 11, distance: 12, alwaysOn: true });
+    addBarberPole(townGroup, m, wx(lx + 3.8 * xf), wy(lx + 3.8 * xf, lz - 5.6) + 0.16, wz(lz - 5.6), { colliders });
+    registerBarberShopInteractable(interactables, g, {
+      id: `barber_${settlementId}`,
+      title: `${name} Barber & Shaving Parlor`,
+      settlementId,
+      settlementName: name,
+      localX: 0.2,
+      localY: fy,
+      localZ: -0.6,
+      standLocalX: 0.2,
+      standLocalY: fy,
+      standLocalZ: 1.4,
+      localFaceYaw: 0,
+      radius: 3.1
+    });
+    townGroup.add(g);
+  }
+
   // =========================================================================
   // 3. TOWN FILLER BUILDINGS & REGIONAL LANDMARKS (Unique per Railhead Town!)
   // =========================================================================
@@ -555,8 +614,7 @@ export function buildRailheadTown(scene, lighting, colliders = [], {
     ...(cfg.style !== 'plains_cattle'
       ? [{ lx: 28.0 * xf, lz: -25.4, rotY: Math.PI, w: 13.5, d: 8.2, stories: 2, wall: cfg.style === 'timber_mill' ? m.woodPineLog : m.woodWarm, trim: m.woodDark, roof: 'pitched', hasShop: false, title: cfg.shedTitle, seed: 34 }]
       : []),
-    // Flanking Main St (South side)
-    { lx: -37.5 * xf, lz: 13.6, rotY: Math.PI, w: 10.6, d: 8.8, stories: cfg.style === 'plains_cattle' ? 1 : 2, wall: cfg.style === 'lakeside' ? m.woodWhite : cfg.style === 'plains_cattle' ? m.adobeOchre : m.woodClapboard, trim: m.woodDark, roof: 'pitched', hasShop: false, seed: 35 },
+    // Flanking Main St (South side — Barber Parlor occupies -37.5*xf)
     { lx: 38.0 * xf, lz: 13.6, rotY: Math.PI, w: 10.4, d: 8.8, stories: 2, wall: cfg.style === 'lakeside' ? m.woodSageClapboard : cfg.style === 'timber_mill' ? m.woodPineLog : m.woodSageClapboard, trim: m.woodClapboard, roof: 'pitched', awning: m.clothCream, title: cfg.docTitle, seed: 36 },
     // Southern lane
     ...(cfg.style !== 'timber_mill'
@@ -715,6 +773,12 @@ export function buildRailheadTown(scene, lighting, colliders = [], {
 
   // --- Town Square, Main Street & Civic Props ---
   addNoticeBoard(townGroup, m, wx(-11.8), baseY, wz(9.4), 0.35, { colliders });
+  registerWantedBoardInteractable(interactables, wx(-11.8), baseY, wz(9.4), {
+    id: `wanted_board_${settlementId}`,
+    title: `${name} Marshal Notice Board`,
+    settlementId,
+    settlementName: name
+  });
   addWoodenBench(townGroup, m, wx(-5.8), baseY, wz(10.8), -Math.PI / 2, { colliders });
   addWoodenBench(townGroup, m, wx(-8.5), baseY, wz(12.6), Math.PI, { colliders });
   addStreetWaterPump(townGroup, m, wx(6.4), baseY + 0.16, wz(-6.8), 0, { colliders });

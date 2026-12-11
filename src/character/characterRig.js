@@ -3001,7 +3001,11 @@ export class CharacterRig {
         headYaw,
         0
       );
-      if (this._aimingWeapon) {
+      if (this._handsUpActive) {
+        this._applyHandsUpPose(t);
+      } else if (this._drawActive) {
+        this._applyDrawPose(lookPitch);
+      } else if (this._aimingWeapon) {
         this._applyAimingPose(lookPitch);
       }
 
@@ -3052,7 +3056,11 @@ export class CharacterRig {
         headYaw,
         0
       );
-      if (this._aimingWeapon) {
+      if (this._handsUpActive) {
+        this._applyHandsUpPose(t);
+      } else if (this._drawActive) {
+        this._applyDrawPose(lookPitch);
+      } else if (this._aimingWeapon) {
         this._applyAimingPose(lookPitch);
       }
 
@@ -3193,7 +3201,11 @@ export class CharacterRig {
       }
     }
 
-    if (this._aimingWeapon) {
+    if (this._handsUpActive) {
+      this._applyHandsUpPose(t);
+    } else if (this._drawActive) {
+      this._applyDrawPose(lookPitch);
+    } else if (this._aimingWeapon) {
       this._applyAimingPose(lookPitch);
     }
 
@@ -3283,6 +3295,120 @@ export class CharacterRig {
     }
   }
 
+  /**
+   * Visible firearm draw / holster animation used by BOTH Player and NPCs!
+   * - 'holster' / 'left_holster': hand reaches down to hip holster (0..0.45), clears leather & sweeps up (0.45..1.0)
+   * - 'sling' / 'scabbard': hand reaches over right shoulder behind back (0..0.48), swings longarm forward (0.48..1.0)
+   */
+  _applyDrawPose(lookPitch = 0) {
+    const p = THREE.MathUtils.clamp(this._drawProgress || 0, 0, 1);
+    const smooth = (x) => {
+      const c = THREE.MathUtils.clamp(x, 0, 1);
+      return c * c * (3 - 2 * c);
+    };
+    const pitchRad = THREE.MathUtils.clamp(lookPitch || 0, -0.75, 0.75);
+    const source = this._drawSource || 'holster';
+    const hand = this._drawHand || this._aimingHand || 'right';
+    const twoHanded = Boolean(this._drawTwoHanded);
+    const isActivelyAiming = this._aimingReady !== false;
+
+    const rSh = this.joints.leftShoulder;
+    const rEl = this.joints.leftElbow;
+    const lSh = this.joints.rightShoulder;
+    const lEl = this.joints.rightElbow;
+
+    if (twoHanded || source === 'sling' || source === 'scabbard') {
+      // Longarm draw from back shoulder sling or saddle scabbard
+      const grabT = 0.48;
+      if (p < grabT) {
+        const u = smooth(p / grabT);
+        this.joints.chest.rotation.y += u * 0.14;
+        // Right arm reaches up and back over shoulder toward slung rifle stock
+        rSh.rotation.set(
+          THREE.MathUtils.lerp(-0.15, -2.35, u),
+          THREE.MathUtils.lerp(0, -0.22, u),
+          THREE.MathUtils.lerp(-0.10, -0.32, u)
+        );
+        rEl.rotation.set(THREE.MathUtils.lerp(-0.22, -1.18, u), 0, 0.08 * u);
+        // Left arm rises across chest ready to catch forend
+        lSh.rotation.set(THREE.MathUtils.lerp(-0.15, -0.58, u), -0.35 * u, 0.14);
+        lEl.rotation.set(THREE.MathUtils.lerp(-0.22, -0.82, u), 0, -0.10 * u);
+      } else {
+        const u = smooth((p - grabT) / (1 - grabT));
+        const endRShX = isActivelyAiming ? (-1.24 - pitchRad) : -0.42;
+        const endRElX = isActivelyAiming ? -0.33 : -0.62;
+        const endLShX = isActivelyAiming ? (-1.14 - pitchRad) : -0.34;
+        const endLElX = isActivelyAiming ? -0.56 : -0.78;
+        this.joints.chest.rotation.y += THREE.MathUtils.lerp(0.14, isActivelyAiming ? 0.16 : 0.04, u);
+        rSh.rotation.set(
+          THREE.MathUtils.lerp(-2.35, endRShX, u),
+          THREE.MathUtils.lerp(-0.22, isActivelyAiming ? 0.18 : 0.32, u),
+          THREE.MathUtils.lerp(-0.32, -0.16, u)
+        );
+        rEl.rotation.set(THREE.MathUtils.lerp(-1.18, endRElX, u), isActivelyAiming ? 0 : 0.38 * u, 0.10);
+        lSh.rotation.set(
+          THREE.MathUtils.lerp(-0.58, endLShX, u),
+          THREE.MathUtils.lerp(-0.35, -0.46, u),
+          0.14
+        );
+        lEl.rotation.set(THREE.MathUtils.lerp(-0.82, endLElX, u), 0, -0.16);
+      }
+      return;
+    }
+
+    // Sidearm draw from hip holster (Right, Left, or Dual!)
+    const grabT = 0.45;
+    const animateSidearmArm = (sh, el, sign) => {
+      // sign = +1 for anatomical right (-X), -1 for anatomical left (+X)
+      if (p < grabT) {
+        const u = smooth(p / grabT);
+        // Reach hand down & slightly back to hip holster grip
+        sh.rotation.set(
+          THREE.MathUtils.lerp(-0.10, 0.38, u),
+          0.08 * sign * u,
+          -0.26 * sign * u - 0.08 * sign
+        );
+        el.rotation.set(THREE.MathUtils.lerp(-0.20, -0.78, u), 0, 0.12 * sign * u);
+      } else {
+        const u = smooth((p - grabT) / (1 - grabT));
+        const endShX = isActivelyAiming ? (-1.36 - pitchRad) : -0.14;
+        const endElX = isActivelyAiming ? -0.21 : -0.24;
+        sh.rotation.set(
+          THREE.MathUtils.lerp(0.38, endShX, u),
+          THREE.MathUtils.lerp(0.08 * sign, 0.06 * sign, u),
+          THREE.MathUtils.lerp(-0.34 * sign, -0.10 * sign, u)
+        );
+        el.rotation.set(THREE.MathUtils.lerp(-0.78, endElX, u), 0, 0.04 * sign);
+      }
+    };
+
+    if (hand === 'dual') {
+      animateSidearmArm(rSh, rEl, 1);
+      animateSidearmArm(lSh, lEl, -1);
+    } else if (hand === 'left' || source === 'left_holster') {
+      this.joints.chest.rotation.y -= 0.08 * Math.sin(p * Math.PI);
+      animateSidearmArm(lSh, lEl, -1);
+    } else {
+      this.joints.chest.rotation.y += 0.08 * Math.sin(p * Math.PI);
+      animateSidearmArm(rSh, rEl, 1);
+    }
+  }
+
+  /**
+   * Unmistakable nervous hands-up surrender pose when held up at gunpoint!
+   */
+  _applyHandsUpPose(t = 0) {
+    const nerv = THREE.MathUtils.clamp(this._handsUpNervousness ?? 0.65, 0, 1);
+    const tremble = Math.sin(t * 16.5) * 0.038 * nerv;
+    const tremble2 = Math.cos(t * 14.2) * 0.032 * nerv;
+    this.joints.spine.rotation.x += 0.06;
+    this.joints.chest.rotation.x += 0.04;
+    this.joints.leftShoulder.rotation.set(-2.58 + tremble, 0.12, -0.36);
+    this.joints.leftElbow.rotation.set(-0.56 + tremble2, 0, 0.18);
+    this.joints.rightShoulder.rotation.set(-2.58 - tremble, -0.12, 0.36);
+    this.joints.rightElbow.rotation.set(-0.56 - tremble2, 0, -0.18);
+  }
+
   getAnatomicalRightElbow() {
     return this.joints.leftElbow;
   }
@@ -3296,6 +3422,19 @@ export class CharacterRig {
     this._aimingTwoHanded = Boolean(twoHanded);
     this._aimingHand = hand || 'right';
     this._aimingReady = Boolean(isActivelyAiming);
+  }
+
+  setDrawPose(active, progress = 0, source = 'holster', twoHanded = false, hand = 'right') {
+    this._drawActive = Boolean(active);
+    this._drawProgress = THREE.MathUtils.clamp(progress || 0, 0, 1);
+    this._drawSource = source || 'holster';
+    this._drawTwoHanded = Boolean(twoHanded);
+    this._drawHand = hand || 'right';
+  }
+
+  setHandsUpPose(active, nervousness = 0.65) {
+    this._handsUpActive = Boolean(active);
+    this._handsUpNervousness = nervousness;
   }
 
   dispose() {

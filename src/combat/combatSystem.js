@@ -53,6 +53,12 @@ export function createCombatSystem({
   let fireCooldown = 0;
   let drawTimer = 0;        // Time remaining to unholster / unsling / pull from horse scabbard
   let drawTotal = 0;
+  let drawSource = 'holster';
+  let holsteringTimer = 0;
+  let holsteringTotal = 0;
+  let holsteringWeaponId = null;
+  let holsteringSource = 'holster';
+  let holsteringHand = 'right';
   let aimHintCooldown = 0;
   let pendingActionTimer = 0;
   let pendingActionSound = null;
@@ -383,16 +389,61 @@ export function createCombatSystem({
     const inFP = controller.cameraMode === 'first_person' && !controller.devMode && !controller.isInPortraitMode();
     const inTP = controller.cameraMode === 'third_person' && !controller.devMode && !controller.isInPortraitMode();
     const hand = getAimHand();
+    const drawState = getDrawState();
+    const showInHandTP = !drawState.active || drawState.weaponInHand;
 
     for (const wid of WEAPON_IDS) {
       const isRevolver = wid === 'revolver_colt';
       vmModels[wid].group.visible = inFP && equippedId === wid;
-      tpModels[wid].group.visible = inTP && equippedId === wid && !(isRevolver && hand === 'left');
+      tpModels[wid].group.visible = inTP && showInHandTP && equippedId === wid && !(isRevolver && hand === 'left');
     }
 
     const showOffRevolver = equippedId === 'revolver_colt' && (hand === 'dual' || hand === 'left');
     vmOffRevolver.group.visible = inFP && equippedId === 'revolver_colt' && hand === 'dual';
-    tpOffRevolver.group.visible = inTP && showOffRevolver;
+    tpOffRevolver.group.visible = inTP && showInHandTP && showOffRevolver;
+  }
+
+  function getDrawState() {
+    if (drawTimer > 0 && drawTotal > 0 && equippedId) {
+      const progress = clamp(1 - drawTimer / drawTotal, 0, 1);
+      const grabT = (drawSource === 'sling' || drawSource === 'scabbard') ? 0.48 : 0.45;
+      const spec = getWeaponSpec(equippedId);
+      return {
+        active: true,
+        isHolstering: false,
+        progress,
+        source: drawSource,
+        twoHanded: Boolean(spec?.twoHanded),
+        hand: getAimHand(),
+        weaponInHand: progress >= grabT,
+        weaponId: equippedId
+      };
+    }
+    if (holsteringTimer > 0 && holsteringTotal > 0 && holsteringWeaponId) {
+      const progress = clamp(holsteringTimer / holsteringTotal, 0, 1); // Plays draw pose in reverse (1 -> 0)!
+      const grabT = (holsteringSource === 'sling' || holsteringSource === 'scabbard') ? 0.48 : 0.45;
+      const spec = getWeaponSpec(holsteringWeaponId);
+      return {
+        active: true,
+        isHolstering: true,
+        progress,
+        source: holsteringSource,
+        twoHanded: Boolean(spec?.twoHanded),
+        hand: holsteringHand,
+        weaponInHand: progress >= grabT,
+        weaponId: holsteringWeaponId
+      };
+    }
+    return {
+      active: false,
+      isHolstering: false,
+      progress: 1,
+      source: 'hand',
+      twoHanded: false,
+      hand: getAimHand(),
+      weaponInHand: Boolean(equippedId),
+      weaponId: equippedId
+    };
   }
 
   function equipWeapon(weaponId) {
@@ -401,6 +452,8 @@ export function createCombatSystem({
 
     if (!weaponId) {
       if (!survivalState.handWeapon) return true;
+      const prevWid = survivalState.handWeapon;
+      const prevHand = getAimHand();
       const res = survivalState.stowHandWeapon({ nearHorse });
       if (!res.ok) {
         survivalState.pushToast(res.reason, 'info');
@@ -409,6 +462,14 @@ export function createCombatSystem({
       equippedId = null;
       isAiming = false;
       reloading = false;
+      drawTimer = 0;
+      holsteringWeaponId = prevWid;
+      holsteringSource = prevWid === 'revolver_colt'
+        ? (prevHand === 'left' ? 'left_holster' : 'holster')
+        : (survivalState.slingWeapon === prevWid ? 'sling' : 'scabbard');
+      holsteringHand = prevHand;
+      holsteringTotal = prevWid === 'revolver_colt' ? 0.44 : 0.62;
+      holsteringTimer = holsteringTotal;
       combatAudio.playAction('hammer_cock');
       syncVisibleModels();
       return true;
@@ -432,6 +493,7 @@ export function createCombatSystem({
     adsAlpha = 0;
     // Realistic draw timing: pulling from holster/sling/scabbard takes time; raising an already-held gun is fast!
     let dTime = 0.32;
+    drawSource = res.from || 'holster';
     if (res.from === 'holster' || res.from === 'left_holster') {
       dTime = res.dual ? 0.72 : 0.62;
     } else if (res.from === 'sling') {
@@ -439,6 +501,8 @@ export function createCombatSystem({
     } else if (res.from === 'scabbard') {
       dTime = 1.08;
     }
+    holsteringTimer = 0;
+    holsteringWeaponId = null;
     drawTotal = dTime;
     drawTimer = dTime;
     fireCooldown = Math.max(0.25, dTime);
@@ -839,6 +903,20 @@ export function createCombatSystem({
       equipFromPhysicalSlot('scabbard');
     } else if (e.code === 'KeyX' && !e.repeat && equippedId) {
       equipWeapon(null);
+    } else if (!inDialogue && e.code === 'KeyC' && !e.repeat && equippedId && drawTimer <= 0) {
+      // Live Holdup callout while holding a firearm!
+      const lookDir = new THREE.Vector3();
+      camera.getWorldDirection(lookDir);
+      const res = npcHydrator?.triggerPlayerHoldup?.(controller.position, lookDir, {
+        isAiming: Boolean(isAiming),
+        weaponId: equippedId
+      });
+      if (res?.ok) {
+        combatAudio.playAction('hammer_cock');
+        survivalState.pushToast(res.message, 'warn');
+      } else if (res?.reason) {
+        survivalState.pushToast(res.reason, 'info');
+      }
     } else if (e.code === 'KeyQ' && !e.repeat && !controller.isMounted && !controller.activeWagon) {
       cycleWeapon();
     } else if (e.code === 'KeyR' && !e.repeat && equippedId) {
@@ -856,6 +934,10 @@ export function createCombatSystem({
   function update(dt) {
     if (fireCooldown > 0) fireCooldown = Math.max(0, fireCooldown - dt);
     if (drawTimer > 0) drawTimer = Math.max(0, drawTimer - dt);
+    if (holsteringTimer > 0) {
+      holsteringTimer = Math.max(0, holsteringTimer - dt);
+      if (holsteringTimer <= 0) holsteringWeaponId = null;
+    }
     if (aimHintCooldown > 0) aimHintCooldown = Math.max(0, aimHintCooldown - dt);
     if (hitMarkerTimer > 0) hitMarkerTimer = Math.max(0, hitMarkerTimer - dt);
 
@@ -1132,6 +1214,7 @@ export function createCombatSystem({
     combatAudio,
     getHudState,
     getAimHand,
+    getDrawState,
     isArmed: () => Boolean(equippedId),
     isAiming: () => Boolean(equippedId && isAiming && drawTimer <= 0 && adsAlpha >= 0.35),
     isDrawing: () => drawTimer > 0,

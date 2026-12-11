@@ -540,8 +540,145 @@ export class StableSystem {
       const preview = createWagonRig(wRec.typeId, { id: `preview_${wRec.id}`, x: px, y: py, z: pz, yaw: Math.PI });
       preview.updateVisuals(0);
       this._corralGroup.add(preview.group);
-      this._hydratedPreviewWagons.push(preview);
+      this._hydratedPreviewWagons.push({ record: wRec, preview });
     }
+  }
+
+  /**
+   * Finds the nearest unowned corral horse or parked livery wagon that the player can steal ([T]).
+   * Theft is only witnessed if an NPC has unobstructed forward FOV + LOS on the player!
+   */
+  queryNearbyStealableAsset(playerPos) {
+    if (!playerPos || !this._hydratedSettlementId) return null;
+    const st = this.stables.get(this._hydratedSettlementId);
+    if (!st) return null;
+
+    let best = null;
+    let bestDist = Infinity;
+
+    for (let i = 0; i < this._hydratedHorses.length; i++) {
+      const h = this._hydratedHorses[i];
+      const p = h.rig.group.position;
+      const d = Math.hypot(playerPos.x - p.x, playerPos.z - p.z);
+      if (d < 3.4 && d < bestDist) {
+        bestDist = d;
+        best = {
+          kind: 'corral_horse',
+          settlementId: st.settlementId,
+          settlementName: st.settlementName,
+          record: h.record,
+          x: p.x,
+          z: p.z,
+          dist: d
+        };
+      }
+    }
+
+    for (let i = 0; i < this._hydratedPreviewWagons.length; i++) {
+      const entry = this._hydratedPreviewWagons[i];
+      const p = entry.preview.position;
+      const d = Math.hypot(playerPos.x - p.x, playerPos.z - p.z);
+      if (d < 4.2 && d < bestDist) {
+        bestDist = d;
+        best = {
+          kind: 'stable_wagon',
+          settlementId: st.settlementId,
+          settlementName: st.settlementName,
+          record: entry.record,
+          x: p.x,
+          z: p.z,
+          dist: d
+        };
+      }
+    }
+
+    return best;
+  }
+
+  stealCorralHorse(settlementId, horseId, survivalState, npcHydrator, playerPos) {
+    const st = this.stables.get(settlementId);
+    if (!st) return { ok: false };
+    const idx = st.horses.findIndex((h) => h.id === horseId);
+    if (idx === -1) return { ok: false };
+    const rec = st.horses.splice(idx, 1)[0];
+    rec.isOwned = true;
+    rec.isStolen = true;
+    rec.ownerId = 'player';
+    rec.traits.isOwned = true;
+    rec.traits.ownerId = 'player';
+
+    const spawnX = playerPos ? playerPos.x + 1.4 : st.x + 2.5;
+    const spawnZ = playerPos ? playerPos.z + 1.4 : st.z + 9.0;
+    const spawned = this.spawnWorldHorse(rec, { x: spawnX, z: spawnZ, yaw: -Math.PI * 0.5 });
+    if (this._hydratedSettlementId === settlementId) {
+      this._rebuildCorralVisuals(st);
+    }
+
+    const crimeRes = npcHydrator?.reportCrime?.({
+      crime: 'horse_theft',
+      pos: { x: spawnX, y: playerPos?.y || 1.5, z: spawnZ },
+      playerPos,
+      stolenLabel: `${rec.breedLabel} horse`
+    });
+
+    if (crimeRes?.witnessed) {
+      survivalState?.pushToast?.(
+        `Stole ${rec.traits.name} (${rec.breedLabel}) — ${crimeRes.witnessCount} witness(es) saw you!`,
+        'danger'
+      );
+    } else {
+      survivalState?.pushToast?.(
+        `Stole ${rec.traits.name} (${rec.breedLabel}) unseen! It now follows your horse string.`,
+        'warn'
+      );
+    }
+    return { ok: true, horse: spawned, witnessed: Boolean(crimeRes?.witnessed) };
+  }
+
+  stealStableWagon(settlementId, wagonStockId, survivalState, npcHydrator, playerPos) {
+    const st = this.stables.get(settlementId);
+    if (!st) return { ok: false };
+    const idx = st.wagons.findIndex((w) => w.id === wagonStockId);
+    if (idx === -1) return { ok: false };
+    const rec = st.wagons.splice(idx, 1)[0];
+
+    const spawnX = playerPos ? playerPos.x : (st.wagonYardX ?? (st.x - 10));
+    const spawnZ = playerPos ? playerPos.z : (st.wagonYardZ ?? (st.z - 4));
+    const wagon = this.wagonManager.spawnWagon(rec.typeId, {
+      id: `stolen_${rec.id}`,
+      x: spawnX,
+      z: spawnZ,
+      yaw: Math.PI,
+      groundFn: this.getSupportHeight,
+      isOwned: true,
+      isStolen: true,
+      ownerId: 'player',
+      isRented: false
+    });
+
+    if (this._hydratedSettlementId === settlementId) {
+      this._rebuildCorralVisuals(st);
+    }
+
+    const crimeRes = npcHydrator?.reportCrime?.({
+      crime: 'wagon_theft',
+      pos: { x: spawnX, y: playerPos?.y || 1.5, z: spawnZ },
+      playerPos,
+      stolenLabel: rec.spec.name
+    });
+
+    if (crimeRes?.witnessed) {
+      survivalState?.pushToast?.(
+        `Stole ${rec.spec.name} — ${crimeRes.witnessCount} witness(es) spotted you!`,
+        'danger'
+      );
+    } else {
+      survivalState?.pushToast?.(
+        `Stole ${rec.spec.name} unseen! Hitch a horse to its shafts ([R] Lead -> [T] Hitch) to haul it away.`,
+        'warn'
+      );
+    }
+    return { ok: true, wagon, witnessed: Boolean(crimeRes?.witnessed) };
   }
 
   /**

@@ -1344,7 +1344,8 @@
          Character Creator & Outfitter Shop — 1865 Frontier Stylized UI
          ===================================================================== */
       #character-creator,
-      #outfitter-shop {
+      #outfitter-shop,
+      #barber-shop {
         position: fixed;
         inset: 0;
         z-index: 20;
@@ -1354,7 +1355,8 @@
         transition: opacity 0.35s ease;
       }
       #character-creator.hidden,
-      #outfitter-shop.hidden {
+      #outfitter-shop.hidden,
+      #barber-shop.hidden {
         opacity: 0;
         pointer-events: none;
         visibility: hidden;
@@ -2597,20 +2599,22 @@
 
     <div id="hud-bottom">
       <kbd>WASD</kbd> Move &nbsp;·&nbsp;
-      <kbd>E</kbd> Interact / Pan &nbsp;·&nbsp;
-      <kbd>6</kbd>-<kbd>8</kbd>/<kbd>Q</kbd> Guns &nbsp;·&nbsp;
-      <kbd>LMB</kbd> Fire &nbsp;·&nbsp;
+      <kbd>E</kbd> Interact / Talk &nbsp;·&nbsp;
+      <kbd>1</kbd>-<kbd>3</kbd> Guns &nbsp;·&nbsp;
       <kbd>RMB</kbd> Aim &nbsp;·&nbsp;
-      <kbd>R</kbd> Reload &nbsp;·&nbsp;
+      <kbd>C</kbd> Holdup &nbsp;·&nbsp;
+      <kbd>T</kbd> Horse / Steal &nbsp;·&nbsp;
       <kbd>I</kbd> Satchel &nbsp;·&nbsp;
       <kbd>M</kbd> Map
     </div>
 
     <div id="character-creator" aria-hidden="false"></div>
     <div id="outfitter-shop" class="hidden" aria-hidden="true"></div>
+    <div id="barber-shop" class="hidden" aria-hidden="true"></div>
     <div id="provisions-modal" class="frontier-modal" aria-hidden="true"></div>
     <div id="satchel-modal" class="frontier-modal" aria-hidden="true"></div>
     <div id="campfire-modal" class="frontier-modal" aria-hidden="true"></div>
+    <div id="wanted-board-modal" class="frontier-modal" aria-hidden="true"></div>
     <div id="permadeath-overlay" aria-hidden="true"></div>
     <button type="button" id="hud-audio-toggle" title="Toggle Sound (N)">🔊 Sound On (N)</button>
 
@@ -2661,8 +2665,8 @@
       <div class="overlay-card">
         <h1>Frontier — 1865</h1>
         <p>
-          <strong>1 / 2 / 3</strong> Draw Weapons (Holster / Back / Scabbard) · <strong>X</strong> Stow · <strong>4–8</strong> Provisions<br />
-          <strong>T</strong> Mount / Hitch / Wagon · <strong>R</strong> Lead / Reload · <strong>E</strong> Interact · <strong>I</strong> Satchel · <strong>V</strong> View · <strong>M</strong> Map
+          <strong>1 / 2 / 3</strong> Draw Weapons (Holster / Back / Scabbard) · <strong>X</strong> Stow · <strong>C</strong> Call Holdup · <strong>4–8</strong> Provisions<br />
+          <strong>T</strong> Mount / Hitch / Wagon / Steal · <strong>R</strong> Lead / Reload · <strong>E</strong> Interact · <strong>I</strong> Satchel · <strong>V</strong> View · <strong>M</strong> Map
         </p>
         <div class="overlay-actions">
           <div class="cta" id="overlay-resume-btn">Click to Resume</div>
