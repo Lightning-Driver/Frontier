@@ -38,31 +38,31 @@ export function createProvisionsShop({ survivalState, controller, audio = null, 
 
   const headRight = el('div', 'frontier-dialog-actions');
   const cashPill = el('div', 'frontier-cash-pill', '$45.00');
-  const wardrobeBtn = el('button', 'topo-btn', 'Try On Clothes');
-  wardrobeBtn.type = 'button';
-  wardrobeBtn.addEventListener('click', () => {
-    const shopRef = currentShop;
-    close({ relock: false });
-    onOpenWardrobe?.(shopRef);
-  });
   const closeBtn = el('button', 'topo-btn', 'Close (Esc)');
   closeBtn.type = 'button';
   closeBtn.addEventListener('click', () => close());
-  headRight.append(cashPill, wardrobeBtn, closeBtn);
+  headRight.append(cashPill, closeBtn);
   header.append(titleWrap, headRight);
 
   const tabBar = el('div', 'frontier-tabs');
   const tabs = [
-    { id: 'provisions', label: 'Provisions & Tools' },
-    { id: 'gunsmith',   label: 'Gunsmith Counter' },
-    { id: 'assayer',    label: 'Sell Gold & Goods' },
-    { id: 'claims',     label: 'Westward Guide & Claims' }
+    { id: 'provisions', label: '🎒 Provisions & Gear' },
+    { id: 'gunsmith',   label: '🔫 Gunsmith' },
+    { id: 'clothing',   label: '🧥 Clothing & Outfitter ↗', isClothingJump: true },
+    { id: 'assayer',    label: '⚖️ Sell Gold & Goods' },
+    { id: 'claims',     label: '🗺️ Gold Claims Guide' }
   ];
   const tabBtns = new Map();
   for (const t of tabs) {
-    const b = el('button', 'frontier-tab-btn', t.label);
+    const b = el('button', `frontier-tab-btn${t.isClothingJump ? ' clothing-tab' : ''}`, t.label);
     b.type = 'button';
     b.addEventListener('click', () => {
+      if (t.isClothingJump) {
+        const shopRef = currentShop;
+        close({ relock: false });
+        onOpenWardrobe?.(shopRef);
+        return;
+      }
       activeTab = t.id;
       render();
     });
@@ -76,54 +76,75 @@ export function createProvisionsShop({ survivalState, controller, audio = null, 
   dialog.append(header, tabBar, body, footer);
   modal.appendChild(dialog);
 
-  function renderBuyList(itemIds, emptyNote = '') {
-    const grid = el('div', 'frontier-item-grid');
-    for (const id of itemIds) {
-      const def = getItemDef(id);
-      if (!def) continue;
-      const ownedQty = survivalState.getItemCount(id);
-      const alreadyMax = def.isPack
-        ? ownedQty >= (def.maxOwned || 3)
-        : (def.unique && ownedQty > 0);
-      const canAfford = survivalState.cash + 0.0001 >= def.price;
+  function renderBuyList(itemIds, emptyNote = '', sections = null) {
+    const appendGrid = (ids) => {
+      const grid = el('div', 'frontier-item-grid');
+      for (const id of ids) {
+        const def = getItemDef(id);
+        if (!def) continue;
+        const ownedQty = survivalState.getItemCount(id);
+        const alreadyMax = def.isPack
+          ? ownedQty >= (def.maxOwned || 3)
+          : (def.unique && ownedQty > 0);
+        const canAfford = survivalState.cash + 0.0001 >= def.price;
 
-      const card = el('div', 'frontier-item-card');
-      const top = el('div', 'frontier-item-top');
-      top.append(
-        el('div', 'frontier-item-name', `${def.icon} ${def.name}`),
-        el('div', 'frontier-item-price', formatMoney(def.price))
-      );
-      const desc = el('div', 'frontier-item-desc', def.description);
-      const row = el('div', 'frontier-item-foot');
-      let ownedText = ownedQty > 0 ? `Carried: ${ownedQty}` : 'Not carried';
-      if (def.isPack) {
-        ownedText = `Owned: ${ownedQty}/3 (Back: ${survivalState.playerPacks} · Horse: ${survivalState.horsePacks})`;
-      } else if (def.category === 'weapon' && ownedQty > 0) {
-        const loc = survivalState.getWeaponLocation(id);
-        ownedText = `Location: ${loc === 'hand' ? 'In Hand' : loc === 'holster' ? 'Hip Holster' : loc === 'sling' ? 'Back Sling' : 'Horse Scabbard'}`;
-      }
-      row.appendChild(el('span', 'frontier-item-owned', ownedText));
-
-      const buyBtn = el('button', 'frontier-buy-btn', alreadyMax ? (def.isPack ? 'Max 3 Packs' : 'Owned') : `Buy ${formatMoney(def.price)}`);
-      buyBtn.type = 'button';
-      buyBtn.disabled = alreadyMax || !canAfford;
-      buyBtn.addEventListener('click', () => {
-        const res = survivalState.buyItem(id, 1);
-        if (res.ok) {
-          audio?.foley?.playCoinClink?.();
-          const where = res.stowedOnHorse ? ' (stowed in Horse Pack)' : '';
-          survivalState.pushToast(`Bought ${def.name}${where} (-${formatMoney(res.total)})`, 'good');
-          render();
-        } else {
-          survivalState.pushToast(res.reason, 'danger');
+        const card = el('div', `frontier-item-card${ownedQty > 0 ? ' owned-card' : ''}`);
+        const top = el('div', 'frontier-item-top');
+        top.append(
+          el('div', 'frontier-item-name', `${def.icon} ${def.name}`),
+          el('div', 'frontier-item-price', formatMoney(def.price))
+        );
+        const desc = el('div', 'frontier-item-desc', def.description);
+        const row = el('div', 'frontier-item-foot');
+        let ownedText = ownedQty > 0 ? `Carried: ${ownedQty}` : 'Not carried';
+        if (def.isPack) {
+          ownedText = `Owned: ${ownedQty}/3 (Back: ${survivalState.playerPacks} · Horse: ${survivalState.horsePacks})`;
+        } else if (def.category === 'weapon' && ownedQty > 0) {
+          const loc = survivalState.getWeaponLocation(id);
+          ownedText = `Location: ${loc === 'hand' ? 'In Hand' : loc === 'holster' ? 'Hip Holster' : loc === 'sling' ? 'Back Sling' : 'Horse Scabbard'}`;
         }
-      });
-      row.appendChild(buyBtn);
+        row.appendChild(el('span', 'frontier-item-owned', ownedText));
 
-      card.append(top, desc, row);
-      grid.appendChild(card);
+        const buyBtn = el('button', `frontier-buy-btn${canAfford && !alreadyMax ? ' primary' : ''}`, alreadyMax ? (def.isPack ? 'Max 3 Packs' : 'Owned ✓') : `Buy ${formatMoney(def.price)}`);
+        buyBtn.type = 'button';
+        buyBtn.disabled = alreadyMax || !canAfford;
+        buyBtn.addEventListener('click', () => {
+          const res = survivalState.buyItem(id, 1);
+          if (res.ok) {
+            audio?.foley?.playCoinClink?.();
+            const where = res.stowedOnHorse ? ' (stowed in Horse Pack)' : '';
+            survivalState.pushToast(`Bought ${def.name}${where} (-${formatMoney(res.total)})`, 'good');
+            render();
+          } else {
+            survivalState.pushToast(res.reason, 'danger');
+          }
+        });
+        row.appendChild(buyBtn);
+
+        card.append(top, desc, row);
+        grid.appendChild(card);
+      }
+      body.appendChild(grid);
+    };
+
+    if (Array.isArray(sections) && sections.length > 0) {
+      const used = new Set();
+      for (const sec of sections) {
+        const filtered = itemIds.filter((id) => sec.match(getItemDef(id)) && !used.has(id));
+        if (filtered.length === 0) continue;
+        filtered.forEach((id) => used.add(id));
+        body.appendChild(el('div', 'frontier-section-label', sec.title));
+        appendGrid(filtered);
+      }
+      const leftover = itemIds.filter((id) => !used.has(id));
+      if (leftover.length > 0) {
+        body.appendChild(el('div', 'frontier-section-label', 'Other Goods'));
+        appendGrid(leftover);
+      }
+    } else {
+      appendGrid(itemIds);
     }
-    body.appendChild(grid);
+
     if (emptyNote) {
       body.appendChild(el('div', 'frontier-tip-box', emptyNote));
     }
@@ -242,18 +263,51 @@ export function createProvisionsShop({ survivalState, controller, audio = null, 
       ? ` · Horse: ${survivalState.getHorseUsedSlots()}/${survivalState.getHorseSlotCapacity()}`
       : '';
     cashPill.textContent = `Cash: ${formatMoney(survivalState.cash)} · Pack: ${pSlots}${hNote}`;
+    const goldTotal = survivalState.getTotalGoldValue();
+    const assayerBtn = tabBtns.get('assayer');
+    if (assayerBtn) {
+      assayerBtn.textContent = goldTotal > 0 ? `⚖️ Sell Gold (+${formatMoney(goldTotal)})` : '⚖️ Sell Gold & Goods';
+    }
+    const clothingTabBtn = tabBtns.get('clothing');
+    if (clothingTabBtn) {
+      clothingTabBtn.style.display = onOpenWardrobe ? 'inline-flex' : 'none';
+    }
     tabBtns.forEach((b, id) => b.classList.toggle('active', id === activeTab));
     body.innerHTML = '';
 
     if (activeTab === 'provisions') {
+      if (onOpenWardrobe) {
+        const clothPromo = el('div', 'frontier-clothing-callout');
+        clothPromo.innerHTML =
+          '<div><div class="fcc-title">🧥 Looking for Hats, Coats, Boots &amp; Disguises?</div>' +
+          '<div class="fcc-sub">Try on 85+ 1865 garments in our 3D Fitting Room — warmer coats protect against mountain nights, and hats/masks alter witness descriptions.</div></div>';
+        const openClothBtn = el('button', 'frontier-buy-btn primary', 'Open Clothing Fitting Room →');
+        openClothBtn.type = 'button';
+        openClothBtn.addEventListener('click', () => {
+          const shopRef = currentShop;
+          close({ relock: false });
+          onOpenWardrobe?.(shopRef);
+        });
+        clothPromo.appendChild(openClothBtn);
+        body.appendChild(clothPromo);
+      }
       renderBuyList(
         SHOP_PROVISIONS_IDS,
-        'Start Here: Buy a Canvas Trail Pack ($10) to wear on your back (+8 slots) — or buy extra packs to strap onto your horse (+8 slots each)! Then stock a Canteen, rations, and an Iron Gold Pan ($8).'
+        'Start Here: Buy a Canvas Trail Pack ($10) to wear on your back (+16 load) — or extra packs for your horse! Then stock a Canteen, rations, and an Iron Gold Pan ($8).',
+        [
+          { title: 'Packs, Camp & Frontier Tools', match: (d) => d && (d.isPack || d.category === 'tool' || d.category === 'camp' || d.category === 'gear') },
+          { title: 'Food, Drink & Medical Supplies', match: (d) => d && (d.category === 'food' || d.category === 'drink' || d.category === 'medical') }
+        ]
       );
     } else if (activeTab === 'gunsmith') {
       renderBuyList(
         SHOP_GUNSMITH_IDS,
-        'Physical Carry: Revolvers holster on your hip with a Leather Holster ($8). Rifles & Shotguns cannot hide in pockets — sling one across your back with a Leather Shoulder Sling ($6) or stow a spare in a Horse Saddle Scabbard ($12)!'
+        'Physical Carry: Revolvers holster on your hip with a Leather Holster ($8). Rifles & Shotguns cannot hide in pockets — sling one across your back with a Leather Shoulder Sling ($6) or stow a spare in a Horse Saddle Scabbard ($12)!',
+        [
+          { title: 'Holsters, Slings & Scabbards (Carry Rigs)', match: (d) => d && (d.category === 'carry' || d.category === 'gear') },
+          { title: '1865 Firearms', match: (d) => d && d.category === 'weapon' },
+          { title: 'Ammunition Cartridges', match: (d) => d && d.category === 'ammo' }
+        ]
       );
     } else if (activeTab === 'assayer') {
       renderAssayer();
@@ -270,8 +324,7 @@ export function createProvisionsShop({ survivalState, controller, audio = null, 
     currentShop = shopInteractable || { title: 'Grand Eastern Mercantile', settlementName: 'Port Merrick' };
     activeTab = initialTab;
     titleEl.textContent = currentShop.title || 'Frontier Mercantile';
-    subEl.textContent = `${currentShop.settlementName || 'Frontier'} · Provisions, Gear & Gold Assayer`;
-    wardrobeBtn.style.display = onOpenWardrobe ? 'inline-flex' : 'none';
+    subEl.textContent = `${currentShop.settlementName || 'Frontier'} · Provisions, Gunsmith, Clothing & Gold Assayer`;
 
     if (document.pointerLockElement) document.exitPointerLock?.();
     controller.keys?.clear();

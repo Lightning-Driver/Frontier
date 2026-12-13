@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { WORLD_CONFIG } from './config/worldConfig.js';
 import { DayNightLighting } from './world/lighting.js';
 import { buildEasternTerrain, getTerrainHeight } from './world/terrain.js';
+import { getMacroWorld } from './world/macroWorld.js';
 import { createCreekWater } from './world/water.js';
 import { createVillageMaterialLibrary } from './world/textures.js';
 import { createWorldFeatureManager } from './world/worldFeatures.js';
@@ -22,6 +23,7 @@ import { createSurvivalUI } from './ui/survivalUI.js';
 import { createHUD } from './ui/hud.js';
 import { createAudioManager } from './audio/audioManager.js';
 import { createSurvivalState } from './survival/survivalState.js';
+import { applyRunCache, clearRunCache, loadRunCache, loadUserSettings, saveRunCache, saveUserSettings } from './survival/saveCache.js';
 import { createCampfireSystem } from './survival/campfireSystem.js';
 import { createGoldPanningSystem } from './survival/goldPanning.js';
 import { createCombatSystem } from './combat/combatSystem.js';
@@ -121,10 +123,14 @@ scene.add(controller.getLeadRopeMesh());
 controller.snapToGround();
 
 // Spawn showcase interactable wagons along Port Merrick Main Cobblestone Ave (plus Hollowbrook & Ashford Creek!)
-// Ground-safe support height: allows cobblestones, sidewalks, docks & bridges within 1.15m of terrain,
-// NEVER snapping NPCs, horses, or wagons onto building roofs or upper floors!
+// Ground-safe support height: ALWAYS honors bridge decks & approach ramps over deep riverbeds,
+// and allows cobblestones, sidewalks & docks within 1.15m of terrain while NEVER snapping NPCs/wagons onto roofs!
 const sampleSupportY = (x, z, refY = null) => {
   const groundY = getTerrainHeight(x, z);
+  const bridgeY = controller._getBridgeSurfaceHeight(x, z);
+  if (bridgeY !== null) {
+    return bridgeY;
+  }
   const cappedRef = refY !== null ? Math.min(refY, groundY + 1.15) : groundY + 1.15;
   const sup = controller._getSupportHeight(x, z, cappedRef);
   return sup > groundY + 1.65 ? groundY : sup;
@@ -153,18 +159,89 @@ const goldPanning = createGoldPanningSystem({ scene, sharedMats, survivalState }
 
 const hud = createHUD(lighting, controller, renderer, terrainStreamer, npcSim, npcHydrator);
 const audio = createAudioManager({ animatedFlames });
+const savedRun = loadRunCache();
+const userSettings = loadUserSettings();
+let onboardingStarted = Boolean(savedRun?.onboardingDone);
+let cacheSaveAccum = 0;
+
+function persistRunNow() {
+  if (survivalState.isDead || controller.isInPortraitMode()) return false;
+  return saveRunCache({
+    characterRig,
+    horseRig,
+    controller,
+    survivalState,
+    lighting,
+    npcSim,
+    combat,
+    locationTitle: document.getElementById('hud-title')?.textContent || 'The Frontier',
+    onboardingDone: onboardingStarted
+  });
+}
+
+function runPortMerrickOnboarding() {
+  if (onboardingStarted) return;
+  onboardingStarted = true;
+  const cues = [
+    { delay: 2200, msg: 'Welcome to Port Merrick (1865). Visit the Outfitter & Mercantile across the street to spend your $45 on a Trail Pack, clothing, or a Gold Pan.', tone: 'warm' },
+    { delay: 9500, msg: 'Tip: Check the Notice Board or talk [E] to a Caravan Master to head West — or pan starter gold at Merrick Falls (~220m NW).', tone: 'info' },
+    { delay: 17500, msg: 'Press [M] for the 40 km Frontier Map, [I] for your Satchel, or [Esc] anytime for the Controls Cheat Sheet & Settings.', tone: 'info' }
+  ];
+  for (const cue of cues) {
+    setTimeout(() => {
+      if (!survivalState.isDead && !controller.isInPortraitMode()) {
+        survivalState.pushToast(cue.msg, cue.tone);
+      }
+    }, cue.delay);
+  }
+}
+
 const characterCreator = createCharacterCreator({
   characterRig,
   horseRig,
   controller,
-  lighting
+  lighting,
+  savedRun,
+  onResumeSavedRun: (cached) => {
+    const ok = applyRunCache(cached, {
+      characterRig,
+      horseRig,
+      controller,
+      survivalState,
+      lighting,
+      npcSim,
+      combat,
+      terrainStreamer,
+      worldFeatures
+    });
+    if (ok) {
+      characterCreator.dismissForResume();
+      controller.requestPointerLock();
+      survivalState.pushToast(
+        `Welcome back, ${characterRig.traits?.name || 'Traveler'} — resumed Day ${Math.floor(survivalState.daysSurvived)} in ${cached.locationTitle || 'the frontier'}.`,
+        'good'
+      );
+    }
+  },
+  onDiscardSavedRun: () => {
+    clearRunCache();
+  },
+  onDone: () => {
+    clearRunCache();
+    persistRunNow();
+    runPortMerrickOnboarding();
+  }
 });
+const npcMemory = createNpcMemoryStore();
+npcSim.bindMemoryStore(npcMemory);
+
 const survivalUI = createSurvivalUI({
   survivalState,
   controller,
   characterRig,
   lighting,
   npcSim,
+  npcMemory,
   campfireSystem,
   goldPanning,
   audio
@@ -183,8 +260,6 @@ const combat = createCombatSystem({
 });
 const combatUI = createCombatUI({ combatSystem: combat, controller });
 const physicalGear = createPhysicalGearRenderer({ characterRig, horseRig, survivalState });
-const npcMemory = createNpcMemoryStore();
-npcSim.bindMemoryStore(npcMemory);
 npcHydrator.bindWitnessSystems({
   npcMemory,
   getPlayerSnapshot: () => buildPlayerVisibleSnapshot({ characterRig, survivalState, combat, controller })
@@ -278,7 +353,7 @@ outfitterShop = createOutfitterShop({
   controller,
   survivalState,
   audio,
-  onOpenProvisions: (shopRef) => provisionsShop.open(shopRef, 'provisions')
+  onOpenProvisions: (shopRef, tabId = 'provisions') => provisionsShop.open(shopRef, tabId)
 });
 const barberShop = createBarberShop({
   characterRig,
@@ -454,6 +529,132 @@ controller.getExtraInteractionPrompt = () => {
   return null;
 };
 
+// Apply persisted user settings (Mouse Sensitivity, Master Volume, Graphics Quality Preset)
+function applyQualityPreset(preset) {
+  const mode = ['high', 'balanced', 'performance'].includes(preset) ? preset : 'high';
+  if (mode === 'performance') {
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 0.85));
+    renderer.shadowMap.enabled = false;
+    camera.far = 780;
+  } else if (mode === 'balanced') {
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.0));
+    renderer.shadowMap.enabled = true;
+    camera.far = 1080;
+  } else {
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.shadowMap.enabled = true;
+    camera.far = 1450;
+  }
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+}
+
+function stepBackToNearestTrail() {
+  const mw = getMacroWorld();
+  const px = controller.position.x;
+  const pz = controller.position.z;
+  let bestX = WORLD_CONFIG.settlements.portMerrick.spawn.x;
+  let bestZ = WORLD_CONFIG.settlements.portMerrick.spawn.z;
+  let bestDistSq = Infinity;
+  let bestLabel = 'Port Merrick Road';
+
+  // Scan frontier trails for the closest safe point
+  if (Array.isArray(mw.trails)) {
+    for (let t = 0; t < mw.trails.length; t++) {
+      const pts = mw.trails[t]?.points;
+      if (!pts) continue;
+      for (let i = 0; i < pts.length; i++) {
+        const pt = pts[i];
+        const dx = pt.x - px;
+        const dz = pt.z - pz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestX = pt.x;
+          bestZ = pt.z;
+          bestLabel = mw.trails[t].name || 'the nearest frontier trail';
+        }
+      }
+    }
+  }
+  // Also compare against settlement centers
+  for (let i = 0; i < mw.settlements.length; i++) {
+    const s = mw.settlements[i];
+    const dx = s.x - px;
+    const dz = s.z - pz;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestX = s.x;
+      bestZ = s.z;
+      bestLabel = s.name;
+    }
+  }
+
+  terrainStreamer.update({ x: bestX, z: bestZ }, { burstImmediate: true });
+  worldFeatures.ensureBuiltNear(bestX, bestZ);
+  const safeY = controller._getBridgeSurfaceHeight(bestX, bestZ) ?? getTerrainHeight(bestX, bestZ);
+  if (controller.activeWagon) {
+    controller.activeWagon.position.set(bestX, safeY, bestZ);
+    controller.activeWagon.speed = 0;
+  }
+  controller.horsePosition.set(bestX + 2.2, safeY, bestZ + 1.8);
+  controller.position.set(bestX, safeY + controller.eyeHeight, bestZ);
+  controller.velocity.set(0, 0, 0);
+  controller.grounded = true;
+  survivalState.pushToast(`Stepped safely back onto ${bestLabel}.`, 'good');
+  persistRunNow();
+}
+
+controller.mouseSensitivity = userSettings.mouseSensitivity;
+audio.engine.setMasterVolume(userSettings.masterVolume);
+applyQualityPreset(userSettings.qualityPreset);
+
+hud.bindPauseSettings({
+  initial: userSettings,
+  onSensitivityChange: (val) => {
+    userSettings.mouseSensitivity = val;
+    controller.mouseSensitivity = val;
+    saveUserSettings(userSettings);
+  },
+  onVolumeChange: (vol) => {
+    userSettings.masterVolume = vol;
+    audio.engine.ensureInitialized();
+    audio.engine.setMasterVolume(vol);
+    saveUserSettings(userSettings);
+  },
+  onQualityChange: (q) => {
+    userSettings.qualityPreset = q;
+    applyQualityPreset(q);
+    saveUserSettings(userSettings);
+    survivalState.pushToast(`Graphics preset set to ${q[0].toUpperCase() + q.slice(1)}.`, 'info');
+  },
+  onUnstuck: () => stepBackToNearestTrail(),
+  onSaveNow: () => {
+    const ok = persistRunNow();
+    if (ok) survivalState.pushToast('Progress cached — safe to reload anytime.', 'good');
+    return ok;
+  }
+});
+
+// Immediately wipe run cache on Permadeath (No Mercy), and cache on tab close / visibility hide
+let _debouncedSaveTimer = null;
+survivalState.onChange((st) => {
+  if (st.isDead) {
+    clearRunCache();
+    return;
+  }
+  if (_debouncedSaveTimer) clearTimeout(_debouncedSaveTimer);
+  _debouncedSaveTimer = setTimeout(() => {
+    _debouncedSaveTimer = null;
+    persistRunNow();
+  }, 1200);
+});
+window.addEventListener('beforeunload', () => persistRunNow());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') persistRunNow();
+});
+
 // Resize handling (keeps creator frustum framing aligned cleanly)
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -573,6 +774,16 @@ function animate() {
   survivalUI.update(dt);
   combatUI.update(dt);
   audio.update(dt, { controller, lighting });
+
+  // Periodic Permadeath-safe run cache autosave (every ~5s while alive in gameplay)
+  if (!survivalState.isDead && !controller.isInPortraitMode()) {
+    cacheSaveAccum += dt;
+    if (cacheSaveAccum >= 5.0) {
+      cacheSaveAccum = 0;
+      persistRunNow();
+    }
+  }
+
   renderer.render(scene, camera);
 }
 

@@ -211,36 +211,185 @@
         pointer-events: none;
       }
       .overlay-card {
-        background: rgba(18, 14, 11, 0.82);
-        border: 1px solid rgba(241, 198, 129, 0.35);
-        border-radius: 12px;
-        padding: 24px 32px;
-        text-align: center;
-        max-width: 420px;
-        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+        background: linear-gradient(180deg, rgba(24, 18, 13, 0.94), rgba(14, 11, 8, 0.96));
+        border: 1px solid rgba(241, 198, 129, 0.42);
+        border-radius: 14px;
+        padding: 20px 24px;
+        text-align: left;
+        width: min(680px, 94vw);
+        max-height: 88vh;
+        overflow-y: auto;
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.68);
+        cursor: default;
+      }
+      .overlay-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 12px;
+        flex-wrap: wrap;
       }
       .overlay-card h1 {
-        font-size: 22px;
+        font-size: 20px;
         letter-spacing: 0.12em;
         text-transform: uppercase;
         color: #f1c681;
+        margin: 0;
+      }
+      .overlay-save-pill {
+        font-size: 11px;
+        color: #a6ebb4;
+        background: rgba(54, 150, 82, 0.22);
+        border: 1px solid rgba(114, 218, 144, 0.42);
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-weight: 600;
+      }
+      .overlay-tabs {
+        display: flex;
+        gap: 6px;
+        margin-bottom: 14px;
+        border-bottom: 1px solid rgba(241, 198, 129, 0.18);
+        padding-bottom: 10px;
+      }
+      .overlay-tab-btn {
+        background: rgba(255, 235, 200, 0.06);
+        border: 1px solid rgba(241, 198, 129, 0.24);
+        color: rgba(244, 234, 216, 0.82);
+        border-radius: 7px;
+        padding: 6px 13px;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      .overlay-tab-btn.active {
+        background: rgba(217, 148, 67, 0.36);
+        border-color: #f1c681;
+        color: #fff6e5;
+      }
+      .overlay-pane { display: none; }
+      .overlay-pane.active { display: block; }
+      .controls-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+        margin-bottom: 14px;
+      }
+      @media (max-width: 640px) {
+        .controls-grid { grid-template-columns: 1fr; }
+      }
+      .controls-box {
+        background: rgba(255, 235, 200, 0.045);
+        border: 1px solid rgba(241, 198, 129, 0.18);
+        border-radius: 9px;
+        padding: 10px 12px;
+      }
+      .controls-box h3 {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.09em;
+        color: #f1c681;
+        margin-bottom: 7px;
+      }
+      .ctrl-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 8px;
+        font-size: 11.5px;
+        color: rgba(244, 234, 216, 0.86);
+        padding: 2.5px 0;
+        border-bottom: 1px solid rgba(255, 235, 200, 0.06);
+      }
+      .ctrl-row:last-child { border-bottom: none; }
+      .ctrl-row kbd {
+        display: inline-block;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: rgba(241, 198, 129, 0.18);
+        border: 1px solid rgba(241, 198, 129, 0.34);
+        color: #ffe2a1;
+        font-family: inherit;
+        font-size: 10.5px;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+      .settings-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+      .setting-row {
+        background: rgba(255, 235, 200, 0.045);
+        border: 1px solid rgba(241, 198, 129, 0.18);
+        border-radius: 9px;
+        padding: 10px 13px;
+      }
+      .setting-row label {
+        display: flex;
+        justify-content: space-between;
+        font-size: 12px;
+        font-weight: 600;
+        color: #f4ead8;
         margin-bottom: 6px;
       }
-      .overlay-card p {
-        font-size: 13px;
-        color: rgba(244, 234, 216, 0.82);
-        margin-bottom: 16px;
-        line-height: 1.5;
+      .setting-row input[type="range"] {
+        width: 100%;
+        accent-color: #e5a34d;
+        cursor: pointer;
+      }
+      .quality-group {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 6px;
+      }
+      .quality-btn {
+        background: rgba(255, 235, 200, 0.07);
+        border: 1px solid rgba(241, 198, 129, 0.24);
+        color: #f4ead8;
+        border-radius: 7px;
+        padding: 7px 6px;
+        font-size: 11.5px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      .quality-btn.active {
+        background: rgba(217, 148, 67, 0.38);
+        border-color: #f1c681;
+        color: #fff6e5;
+      }
+      .safety-row {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .overlay-actions {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding-top: 10px;
+        border-top: 1px solid rgba(241, 198, 129, 0.18);
       }
       .overlay-card .cta {
         display: inline-block;
-        padding: 8px 20px;
-        border-radius: 6px;
-        background: #d99443;
+        padding: 9px 22px;
+        border-radius: 7px;
+        background: linear-gradient(180deg, #e5a34d, #bf7727);
+        border: 1px solid #f7d59c;
         color: #1a120a;
-        font-weight: 700;
+        font-weight: 800;
         font-size: 13px;
-        letter-spacing: 0.05em;
+        letter-spacing: 0.04em;
+        cursor: pointer;
+      }
+      .overlay-card .cta:hover {
+        filter: brightness(1.08);
       }
 
       /* Topographic 3D / 2D Frontier World Map Modal (Press M) */
@@ -1087,17 +1236,139 @@
       .frontier-tab-btn {
         background: rgba(255, 235, 200, 0.06);
         border: 1px solid rgba(241, 198, 129, 0.22);
-        color: rgba(244, 234, 216, 0.8);
-        border-radius: 6px;
-        padding: 6px 12px;
+        color: rgba(244, 234, 216, 0.82);
+        border-radius: 7px;
+        padding: 7px 13px;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        transition: background 0.15s, border-color 0.15s, transform 0.12s;
+      }
+      .frontier-tab-btn:hover {
+        background: rgba(241, 198, 129, 0.16);
+        border-color: rgba(241, 198, 129, 0.55);
       }
       .frontier-tab-btn.active {
-        background: rgba(217, 148, 67, 0.36);
+        background: rgba(217, 148, 67, 0.38);
         border-color: #f1c681;
         color: #fff6e5;
+      }
+      .frontier-tab-btn.clothing-tab {
+        background: linear-gradient(180deg, rgba(64, 154, 96, 0.3), rgba(40, 108, 66, 0.28));
+        border-color: rgba(126, 224, 158, 0.58);
+        color: #dfffe8;
+      }
+      .frontier-tab-btn.clothing-tab:hover {
+        background: linear-gradient(180deg, rgba(78, 178, 114, 0.44), rgba(52, 132, 82, 0.4));
+        border-color: #9bf0b7;
+      }
+      .frontier-clothing-callout {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 11px 14px;
+        border-radius: 9px;
+        background: linear-gradient(135deg, rgba(54, 132, 82, 0.24), rgba(217, 148, 67, 0.14));
+        border: 1px solid rgba(126, 224, 158, 0.45);
+        flex-wrap: wrap;
+      }
+      .frontier-clothing-callout .fcc-title {
+        font-size: 13px;
+        font-weight: 700;
+        color: #e4ffec;
+      }
+      .frontier-clothing-callout .fcc-sub {
+        font-size: 11.5px;
+        color: rgba(244, 234, 216, 0.8);
+        margin-top: 2px;
+        max-width: 540px;
+      }
+      .frontier-section-label {
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.1em;
+        color: #f1c681;
+        padding: 4px 0 2px;
+        border-bottom: 1px solid rgba(241, 198, 129, 0.18);
+      }
+      .frontier-item-card.owned-card {
+        border-color: rgba(126, 224, 158, 0.34);
+        background: rgba(82, 166, 112, 0.08);
+      }
+      .shop-dept-bar {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 5px;
+        padding: 8px 14px;
+        background: rgba(12, 9, 7, 0.65);
+        border-bottom: 1px solid rgba(241, 198, 129, 0.16);
+      }
+      .shop-dept-btn {
+        background: rgba(255, 235, 200, 0.06);
+        border: 1px solid rgba(241, 198, 129, 0.2);
+        color: rgba(244, 234, 216, 0.82);
+        border-radius: 6px;
+        padding: 6px 4px;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        transition: all 0.14s;
+        white-space: nowrap;
+      }
+      .shop-dept-btn:hover {
+        background: rgba(241, 198, 129, 0.18);
+        border-color: rgba(241, 198, 129, 0.5);
+      }
+      .shop-dept-btn.active {
+        background: linear-gradient(180deg, rgba(64, 154, 96, 0.36), rgba(42, 112, 68, 0.34));
+        border-color: rgba(132, 232, 166, 0.72);
+        color: #e6ffed;
+      }
+      .cc-resume-card {
+        margin: 10px 14px 4px;
+        padding: 11px 13px;
+        border-radius: 9px;
+        background: linear-gradient(135deg, rgba(217, 148, 67, 0.24), rgba(54, 132, 82, 0.2));
+        border: 1px solid rgba(241, 198, 129, 0.62);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .cc-resume-title {
+        font-size: 13px;
+        font-weight: 800;
+        color: #ffe3a8;
+        letter-spacing: 0.03em;
+      }
+      .cc-resume-sub {
+        font-size: 11.5px;
+        color: rgba(244, 234, 216, 0.86);
+      }
+      .cc-resume-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 2px;
+      }
+      .cc-resume-btn {
+        flex: 1;
+        padding: 8px 12px;
+        border-radius: 7px;
+        border: 1px solid #f7d59c;
+        background: linear-gradient(180deg, #e5a34d, #bf7727);
+        color: #191109;
+        font-size: 12.5px;
+        font-weight: 800;
+        cursor: pointer;
+        transition: filter 0.14s, transform 0.12s;
+      }
+      .cc-resume-btn:hover {
+        filter: brightness(1.09);
       }
       .frontier-dialog-body {
         flex: 1;
@@ -1425,7 +1696,8 @@
       .shop-item-label {
         overflow: hidden;
         text-overflow: ellipsis;
-        white-space: nowrap;
+        white-space: normal;
+        line-height: 1.25;
       }
       .shop-item-price {
         font-size: 9.5px;
@@ -2546,11 +2818,72 @@
         box-shadow: 0 0 8px #ffe49c;
       }
       .tame-hint { font-size: 10.5px; color: rgba(244, 234, 216, 0.82); margin-top: 6px; text-align: center; }
+
+      /* Subtle Frost / Heat / Dehydration Atmospheric Edge Vignette */
+      #climate-vignette {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 3;
+        opacity: 0;
+        transition: opacity 0.45s ease;
+      }
+
+      /* First-Visit Location / Wonder Discovery Banner */
+      #location-banner {
+        position: fixed;
+        top: 15%;
+        left: 50%;
+        transform: translate(-50%, -10px);
+        z-index: 15;
+        pointer-events: none;
+        text-align: center;
+        padding: 12px 28px;
+        border-radius: 10px;
+        background: linear-gradient(180deg, rgba(18, 14, 10, 0.84), rgba(14, 10, 7, 0.72));
+        border: 1px solid rgba(241, 198, 129, 0.46);
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+        opacity: 0;
+        transition: opacity 0.55s ease, transform 0.55s ease;
+        backdrop-filter: blur(4px);
+      }
+      #location-banner.visible {
+        opacity: 1;
+        transform: translate(-50%, 0);
+      }
+      .loc-banner-eyebrow {
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        color: rgba(241, 198, 129, 0.88);
+        margin-bottom: 4px;
+      }
+      .loc-banner-title {
+        font-family: Georgia, 'Times New Roman', serif;
+        font-size: 24px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        color: #fff3d6;
+        text-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
+      }
+      .loc-banner-sub {
+        font-size: 12px;
+        color: rgba(244, 234, 216, 0.8);
+        margin-top: 3px;
+        letter-spacing: 0.04em;
+      }
     </style>
   </head>
   <body>
     <div id="app"></div>
+    <div id="climate-vignette"></div>
     <div id="wound-vignette"></div>
+    <div id="location-banner" aria-live="polite">
+      <div class="loc-banner-eyebrow" id="loc-banner-eyebrow">FRONTIER DISCOVERY</div>
+      <div class="loc-banner-title" id="loc-banner-title">Scarlet Gorge</div>
+      <div class="loc-banner-sub" id="loc-banner-sub">Red-Rock Canyon Wonder</div>
+    </div>
     <div id="frontier-toasts"></div>
     <div id="combat-alert"></div>
     <div id="crosshair"></div>
@@ -2569,7 +2902,7 @@
       <div class="title" id="hud-title">Port Merrick</div>
       <div class="sub" id="hud-region">Eastern Industrial Port City</div>
       <div class="sub" id="hud-time">07:45 — Morning</div>
-      <div class="sub" id="hud-mode">Mode: Walking (Press F for Dev Fly)</div>
+      <div class="sub" id="hud-mode">View: 3rd Person (V toggle · ? controls · M map)</div>
     </div>
 
     <div id="dev-panel">
@@ -2626,7 +2959,7 @@
       </div>
       <div class="dev-row" style="display:flex; gap:6px;">
         <button class="dev-btn" id="dev-spawn-ambush" style="flex:1; padding:6px;">Test Outlaw Ambush</button>
-        <button class="dev-btn" id="dev-noclip" style="flex:1; padding:6px;">Exit Dev (F)</button>
+        <button class="dev-btn" id="dev-noclip" style="flex:1; padding:6px;">Exit Dev (Shift+F)</button>
       </div>
 
       <div class="dev-stats" id="dev-stats">
@@ -2735,12 +3068,11 @@
       <kbd>WASD</kbd> Move &nbsp;·&nbsp;
       <kbd>E</kbd> Interact &nbsp;·&nbsp;
       <kbd>1</kbd>-<kbd>3</kbd> Guns &nbsp;·&nbsp;
-      <kbd>L</kbd>/<kbd>K</kbd> Lasso/Yank &nbsp;·&nbsp;
-      <kbd>Z</kbd> Crew &nbsp;·&nbsp;
-      <kbd>C</kbd> Holdup &nbsp;·&nbsp;
+      <kbd>L</kbd>/<kbd>K</kbd> Lasso &nbsp;·&nbsp;
       <kbd>T</kbd> Horse &nbsp;·&nbsp;
       <kbd>I</kbd> Pack &nbsp;·&nbsp;
-      <kbd>M</kbd> Map
+      <kbd>M</kbd> Map &nbsp;·&nbsp;
+      <kbd>?</kbd> Controls
     </div>
 
     <div id="character-creator" aria-hidden="false"></div>
@@ -2797,14 +3129,90 @@
     </div>
 
     <div id="click-overlay" class="hidden">
-      <div class="overlay-card">
-        <h1>Frontier — 1865</h1>
-        <p>
-          <strong>1 / 2 / 3</strong> Draw Weapons (Holster / Back / Scabbard) · <strong>X</strong> Stow · <strong>C</strong> Call Holdup · <strong>4–8</strong> Provisions<br />
-          <strong>T</strong> Mount / Hitch / Wagon / Steal · <strong>R</strong> Lead / Reload · <strong>E</strong> Interact · <strong>I</strong> Satchel · <strong>V</strong> View · <strong>M</strong> Map
-        </p>
+      <div class="overlay-card" id="pause-overlay-card">
+        <div class="overlay-head">
+          <h1>Frontier — 1865</h1>
+          <span class="overlay-save-pill" id="overlay-save-status">● Progress Auto-Cached</span>
+        </div>
+
+        <div class="overlay-tabs">
+          <button type="button" class="overlay-tab-btn active" data-overlay-tab="controls">Controls Cheat Sheet</button>
+          <button type="button" class="overlay-tab-btn" data-overlay-tab="settings">Settings &amp; Safety</button>
+        </div>
+
+        <div class="overlay-pane active" id="overlay-pane-controls">
+          <div class="controls-grid">
+            <div class="controls-box">
+              <h3>Movement &amp; Horse</h3>
+              <div class="ctrl-row"><span>Walk / Steer</span><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span></div>
+              <div class="ctrl-row"><span>Sprint / Jump</span><span><kbd>Shift</kbd> / <kbd>Space</kbd></span></div>
+              <div class="ctrl-row"><span>1st / 3rd Person</span><span><kbd>V</kbd></span></div>
+              <div class="ctrl-row"><span>Mount / Hitch / Break Horse</span><span><kbd>T</kbd></span></div>
+              <div class="ctrl-row"><span>Horse Gait Cruise Up / Down</span><span><kbd>E</kbd> / <kbd>Q</kbd></span></div>
+              <div class="ctrl-row"><span>Lead Horse / Tie to Post</span><span><kbd>R</kbd></span></div>
+              <div class="ctrl-row"><span>Whistle (Foot) / Whoop (Mounted)</span><span><kbd>G</kbd></span></div>
+            </div>
+            <div class="controls-box">
+              <h3>Firearms &amp; Outlawry</h3>
+              <div class="ctrl-row"><span>Draw Holster / Sling / Scabbard</span><span><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></span></div>
+              <div class="ctrl-row"><span>Aim Down Sights (Required)</span><span><kbd>Right-Click</kbd></span></div>
+              <div class="ctrl-row"><span>Fire / Reload</span><span><kbd>Left-Click</kbd> / <kbd>R</kbd></span></div>
+              <div class="ctrl-row"><span>Stow Firearm</span><span><kbd>X</kbd></span></div>
+              <div class="ctrl-row"><span>Call Gunpoint Holdup</span><span><kbd>C</kbd></span></div>
+              <div class="ctrl-row"><span>Wagon Seat / Hitch Wagon</span><span><kbd>B</kbd> / <kbd>T</kbd></span></div>
+            </div>
+            <div class="controls-box">
+              <h3>Herding, Lasso &amp; Towns</h3>
+              <div class="ctrl-row"><span>Talk / Shop / Campfire / Pan</span><span><kbd>E</kbd></span></div>
+              <div class="ctrl-row"><span>Throw / Release Lasso</span><span><kbd>L</kbd></span></div>
+              <div class="ctrl-row"><span>Hard Yank Lassoed Cattle</span><span><kbd>K</kbd></span></div>
+              <div class="ctrl-row"><span>Mounted Cowboy Crew Orders</span><span><kbd>Z</kbd> + <kbd>1–4</kbd></span></div>
+              <div class="ctrl-row"><span>Follow Caravan (Horse)</span><span><kbd>Y</kbd></span></div>
+            </div>
+            <div class="controls-box">
+              <h3>Survival &amp; Frontier</h3>
+              <div class="ctrl-row"><span>Satchel, Packs &amp; Witness Look</span><span><kbd>I</kbd></span></div>
+              <div class="ctrl-row"><span>Quick-Use Provisions Hotbar</span><span><kbd>4</kbd>–<kbd>8</kbd></span></div>
+              <div class="ctrl-row"><span>40 km Topographic Map</span><span><kbd>M</kbd></span></div>
+              <div class="ctrl-row"><span>Toggle Sound Mute</span><span><kbd>N</kbd></span></div>
+              <div class="ctrl-row"><span>Controls &amp; Settings Menu</span><span><kbd>?</kbd> or <kbd>Esc</kbd></span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="overlay-pane" id="overlay-pane-settings">
+          <div class="settings-stack">
+            <div class="setting-row">
+              <label><span>Mouse Sensitivity</span><span id="set-sens-val">1.00×</span></label>
+              <input id="set-sens-slider" type="range" min="0.35" max="2.40" step="0.05" value="1.00" />
+            </div>
+            <div class="setting-row">
+              <label><span>Master Audio Volume</span><span id="set-vol-val">58%</span></label>
+              <input id="set-vol-slider" type="range" min="0" max="100" step="2" value="58" />
+            </div>
+            <div class="setting-row">
+              <label><span>Graphics Quality (Target 60 FPS)</span><span id="set-qual-val">High</span></label>
+              <div class="quality-group">
+                <button type="button" class="quality-btn active" data-quality="high">High</button>
+                <button type="button" class="quality-btn" data-quality="balanced">Balanced</button>
+                <button type="button" class="quality-btn" data-quality="performance">Performance</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="safety-row">
+                <div>
+                  <div style="font-size:12px;font-weight:700;color:#f4ead8;">Stuck in Terrain or Rocks?</div>
+                  <div style="font-size:11px;color:rgba(244,234,216,0.72);">Safely steps you &amp; your horse back onto the nearest frontier trail.</div>
+                </div>
+                <button type="button" class="topo-btn" id="btn-unstuck-trail">Step Back to Nearest Trail</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="overlay-actions">
-          <div class="cta" id="overlay-resume-btn">Click to Resume</div>
+          <button type="button" class="topo-btn" id="btn-save-now">Save Run Cache Now</button>
+          <button type="button" class="cta" id="overlay-resume-btn">▶ Resume Frontier</button>
         </div>
       </div>
     </div>

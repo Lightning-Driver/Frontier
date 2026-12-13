@@ -713,12 +713,13 @@ function buildOrientedBridge(scene, sharedMats, colliders, walkableSurfaces, br)
   if (walkableSurfaces) {
     walkableSurfaces.push({
       type: 'ramp',
+      isBridge: true,
       p0: pStart,
       p1: pEnd,
       dir: dirVec,
       perp: perpVec,
       length: span + 0.8,
-      halfWidth: width * 0.52
+      halfWidth: width * 0.56
     });
   }
 
@@ -752,12 +753,13 @@ function buildOrientedBridge(scene, sharedMats, colliders, walkableSurfaces, br)
     if (walkableSurfaces) {
       walkableSurfaces.push({
         type: 'ramp',
+        isBridge: true,
         p0: new THREE.Vector3(endX, bankY + 0.02, endZ),
         p1: new THREE.Vector3(br.x + br.dirX * side * halfSpan, br.deckY + 0.02, br.z + br.dirZ * side * halfSpan),
         dir: new THREE.Vector3(-br.dirX * side, 0, -br.dirZ * side),
         perp: perpVec,
         length: rampLen,
-        halfWidth: width * 0.54
+        halfWidth: width * 0.56
       });
     }
   }

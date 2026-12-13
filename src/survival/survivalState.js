@@ -152,7 +152,9 @@ export class SurvivalState {
     this.goldEarnedTotal = 0;
     this.goldPannedCount = 0;
     this.campfiresLit = 0;
+    this.contractsCompleted = 0;
     this.settlementsVisited = new Set(['Port Merrick']);
+    this.discoveredLocations = new Set(['Port Merrick']);
 
     // Drover & Rancher Reputation (affects cowboy hiring pay, loyalty & oversized-herd complaints!)
     this.droverPrestige = 10; // -100 .. 100
@@ -1039,10 +1041,107 @@ export class SurvivalState {
       goldEarnedTotal: this.goldEarnedTotal,
       goldPannedCount: this.goldPannedCount,
       campfiresLit: this.campfiresLit,
+      contractsCompleted: this.contractsCompleted,
+      headDeliveredTotal: this.headDeliveredTotal,
+      wildHorsesTamed: this.wildHorsesTamed,
       settlementsVisited: Array.from(this.settlementsVisited),
+      discoveredLocations: Array.from(this.discoveredLocations),
       cashRemaining: this.cash,
       causeOfDeath: this.causeOfDeath
     };
+  }
+
+  toSaveData() {
+    return {
+      health: this.health,
+      maxHealth: this.maxHealth,
+      hunger: this.hunger,
+      thirst: this.thirst,
+      stamina: this.stamina,
+      bodyTemp: this.bodyTemp,
+      bleeding: this.bleeding,
+      limpTimer: this.limpTimer,
+      cash: this.cash,
+      inventory: Array.from(this.inventory.entries()),
+      horseInventory: Array.from(this.horseInventory.entries()),
+      playerPacks: this.playerPacks,
+      horsePacks: this.horsePacks,
+      holsterCount: this.holsterCount,
+      holsterSide: this.holsterSide,
+      hasSling: this.hasSling,
+      hasScabbard: this.hasScabbard,
+      handWeapon: this.handWeapon,
+      offhandWeapon: this.offhandWeapon,
+      holsterWeapon: this.holsterWeapon,
+      leftHolsterWeapon: this.leftHolsterWeapon,
+      slingWeapon: this.slingWeapon,
+      scabbardWeapon: this.scabbardWeapon,
+      ownedClothing: Array.from(this.ownedClothing),
+      isDead: this.isDead,
+      daysSurvived: this.daysSurvived,
+      distanceTraveled: this.distanceTraveled,
+      goldEarnedTotal: this.goldEarnedTotal,
+      goldPannedCount: this.goldPannedCount,
+      campfiresLit: this.campfiresLit,
+      contractsCompleted: this.contractsCompleted,
+      settlementsVisited: Array.from(this.settlementsVisited),
+      discoveredLocations: Array.from(this.discoveredLocations),
+      droverPrestige: this.droverPrestige,
+      headDeliveredTotal: this.headDeliveredTotal,
+      wildHorsesTamed: this.wildHorsesTamed
+    };
+  }
+
+  fromSaveData(d) {
+    if (!d || d.isDead) return false;
+    this.health = clamp(Number(d.health) || 100, 1, this.maxHealth);
+    this.hunger = clamp(Number(d.hunger) ?? 100, 0, 100);
+    this.thirst = clamp(Number(d.thirst) ?? 100, 0, 100);
+    this.stamina = clamp(Number(d.stamina) ?? 100, 0, 100);
+    this.bodyTemp = clamp(Number(d.bodyTemp) ?? 50, 0, 100);
+    this.bleeding = Math.max(0, Number(d.bleeding) || 0);
+    this.limpTimer = Math.max(0, Number(d.limpTimer) || 0);
+    this.cash = Math.max(0, Number(d.cash) || 0);
+
+    this.inventory = new Map(Array.isArray(d.inventory) ? d.inventory.filter(([id, q]) => id && q > 0) : []);
+    this.horseInventory = new Map(Array.isArray(d.horseInventory) ? d.horseInventory.filter(([id, q]) => id && q > 0) : []);
+    this.playerPacks = clamp(Number(d.playerPacks) || 0, 0, MAX_PLAYER_PACKS);
+    this.horsePacks = clamp(Number(d.horsePacks) || 0, 0, MAX_HORSE_PACKS);
+
+    this.holsterCount = clamp(Number(d.holsterCount) || 0, 0, 2);
+    this.holsterSide = d.holsterSide === 'left' ? 'left' : 'right';
+    this.hasHolster = this.holsterCount >= 1;
+    this.hasRightHolster = this.holsterCount >= 2 || (this.holsterCount === 1 && this.holsterSide === 'right');
+    this.hasLeftHolster = this.holsterCount >= 2 || (this.holsterCount === 1 && this.holsterSide === 'left');
+    this.hasSling = Boolean(d.hasSling);
+    this.hasScabbard = Boolean(d.hasScabbard);
+
+    this.handWeapon = d.handWeapon || null;
+    this.offhandWeapon = d.offhandWeapon || null;
+    this.holsterWeapon = d.holsterWeapon || null;
+    this.leftHolsterWeapon = d.leftHolsterWeapon || null;
+    this.slingWeapon = d.slingWeapon || null;
+    this.scabbardWeapon = d.scabbardWeapon || null;
+
+    if (Array.isArray(d.ownedClothing)) {
+      for (const k of d.ownedClothing) this.ownedClothing.add(k);
+    }
+
+    this.daysSurvived = Math.max(1.0, Number(d.daysSurvived) || 1.0);
+    this.distanceTraveled = Math.max(0, Number(d.distanceTraveled) || 0);
+    this.goldEarnedTotal = Math.max(0, Number(d.goldEarnedTotal) || 0);
+    this.goldPannedCount = Math.max(0, Number(d.goldPannedCount) || 0);
+    this.campfiresLit = Math.max(0, Number(d.campfiresLit) || 0);
+    this.contractsCompleted = Math.max(0, Number(d.contractsCompleted) || 0);
+    this.settlementsVisited = new Set(Array.isArray(d.settlementsVisited) && d.settlementsVisited.length ? d.settlementsVisited : ['Port Merrick']);
+    this.discoveredLocations = new Set(Array.isArray(d.discoveredLocations) && d.discoveredLocations.length ? d.discoveredLocations : ['Port Merrick']);
+    this.droverPrestige = clamp(Number(d.droverPrestige) ?? 10, -100, 100);
+    this.headDeliveredTotal = Math.max(0, Number(d.headDeliveredTotal) || 0);
+    this.wildHorsesTamed = Math.max(0, Number(d.wildHorsesTamed) || 0);
+    this._lastPosX = null;
+    this._lastPosZ = null;
+    this._emitChange();
+    return true;
   }
 
   getTemperatureStatus() {

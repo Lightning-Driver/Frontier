@@ -12,36 +12,36 @@ function getCurrentLocationInfo(pos) {
   // 1. Check all Colonial & Frontier Settlements
   for (const s of mw.settlements) {
     if (Math.abs(pos.x - s.x) <= s.radiusX + 18 && Math.abs(pos.z - s.z) <= s.radiusZ + 18) {
-      return { title: s.name, subtitle: s.tierLabel };
+      return { title: s.name, subtitle: s.tierLabel, kind: 'settlement' };
     }
   }
 
   // 2. Check all Native American Villages
   for (const ns of mw.nativeSettlements) {
     if (Math.hypot(pos.x - ns.x, pos.z - ns.z) <= 85) {
-      return { title: ns.name, subtitle: `${ns.tribe} · ${ns.tierLabel}` };
+      return { title: ns.name, subtitle: `${ns.tribe} · ${ns.tierLabel}`, kind: 'native' };
     }
   }
 
   // 3. Check all 10 Exploration Wonders
   for (const lm of mw.landmarks) {
     if (Math.hypot(pos.x - lm.x, pos.z - lm.z) <= 180) {
-      return { title: lm.name, subtitle: lm.kind };
+      return { title: lm.name, subtitle: lm.kind, kind: 'wonder' };
     }
   }
 
   // 4. Check Lakes & Atlantic Harbor
   const lake = mw.queryLake(pos.x, pos.z);
   if (lake && lake.normDist < 1.15) {
-    return { title: lake.lake.name, subtitle: lake.lake.kind };
+    return { title: lake.lake.name, subtitle: lake.lake.kind, kind: 'lake' };
   }
   if (pos.x >= mw.getCoastlineX(pos.z) - 6) {
-    return { title: 'Atlantic Coast', subtitle: 'Eastern Seaboard Waters' };
+    return { title: 'Atlantic Coast', subtitle: 'Eastern Seaboard Waters', kind: 'coast' };
   }
 
   // 5. Fallback to live Biome + Sub-Biome across the entire 40 km x 25 km Frontier
   const info = mw.samplePoint(pos.x, pos.z);
-  return { title: info.biome.name, subtitle: info.subBiome.label };
+  return { title: info.biome.name, subtitle: info.subBiome.label, kind: 'biome' };
 }
 
 export function createHUD(lighting, controller, renderer = null, terrainStreamer = null, npcSim = null, npcHydrator = null) {
@@ -91,6 +91,12 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
   const tameProgress = document.getElementById('tame-progress');
   const tameZone = document.getElementById('tame-zone');
   const tameCursor = document.getElementById('tame-cursor');
+  const locBanner = document.getElementById('location-banner');
+  const locBannerEyebrow = document.getElementById('loc-banner-eyebrow');
+  const locBannerTitle = document.getElementById('loc-banner-title');
+  const locBannerSub = document.getElementById('loc-banner-sub');
+  let locBannerTimer = 0;
+  let lastBannerTitle = 'Port Merrick';
   const topoMap = createTopoMap(controller, npcSim);
 
   // Live dialogue & herding dependencies bound from main.js (graceful fallback if unbound)
@@ -689,17 +695,93 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
 
   const refreshModeText = () => {
     if (controller.devMode) {
-      hudMode.textContent = 'Mode: Developer Fly (Scroll / [ ] speed, F to exit)';
+      hudMode.textContent = '⚠ DEVELOPER FLY MODE (Scroll speed · Shift+F / F2 to exit)';
     } else {
       const viewLabel = controller.gameplayViewMode === 'first_person' ? '1st Person' : '3rd Person';
-      hudMode.textContent = `View: ${viewLabel} (V toggle · I satchel · M map)`;
+      hudMode.textContent = `View: ${viewLabel} (V toggle · ? controls · M map)`;
     }
   };
 
-  clickOverlay.addEventListener('click', () => {
+  const pauseCard = document.getElementById('pause-overlay-card');
+  const overlayResumeBtn = document.getElementById('overlay-resume-btn');
+  const overlaySaveStatus = document.getElementById('overlay-save-status');
+  const btnSaveNow = document.getElementById('btn-save-now');
+  const btnUnstuckTrail = document.getElementById('btn-unstuck-trail');
+  const setSensSlider = document.getElementById('set-sens-slider');
+  const setSensVal = document.getElementById('set-sens-val');
+  const setVolSlider = document.getElementById('set-vol-slider');
+  const setVolVal = document.getElementById('set-vol-val');
+  const setQualVal = document.getElementById('set-qual-val');
+  const qualityBtns = document.querySelectorAll('.quality-btn');
+  const overlayTabBtns = document.querySelectorAll('.overlay-tab-btn');
+  const paneControls = document.getElementById('overlay-pane-controls');
+  const paneSettings = document.getElementById('overlay-pane-settings');
+
+  const setOverlayTab = (tabId) => {
+    overlayTabBtns.forEach((b) => b.classList.toggle('active', b.dataset.overlayTab === tabId));
+    paneControls?.classList.toggle('active', tabId === 'controls');
+    paneSettings?.classList.toggle('active', tabId === 'settings');
+  };
+  overlayTabBtns.forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setOverlayTab(b.dataset.overlayTab || 'controls');
+    });
+  });
+  pauseCard?.addEventListener('click', (e) => e.stopPropagation());
+
+  const resumeFromOverlay = () => {
     if (controller.isInPortraitMode()) return;
-    controller.requestPointerLock();
     clickOverlay.classList.add('hidden');
+    controller.requestPointerLock();
+  };
+  overlayResumeBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    resumeFromOverlay();
+  });
+  clickOverlay.addEventListener('click', (e) => {
+    if (e.target === clickOverlay) resumeFromOverlay();
+  });
+
+  // External pause/settings callbacks bound from main.js
+  const pauseCallbacks = {
+    onSensitivityChange: null,
+    onVolumeChange: null,
+    onQualityChange: null,
+    onUnstuck: null,
+    onSaveNow: null
+  };
+
+  setSensSlider?.addEventListener('input', () => {
+    const val = Number(setSensSlider.value) || 1.0;
+    if (setSensVal) setSensVal.textContent = `${val.toFixed(2)}×`;
+    pauseCallbacks.onSensitivityChange?.(val);
+  });
+  setVolSlider?.addEventListener('input', () => {
+    const pct = Number(setVolSlider.value) || 0;
+    if (setVolVal) setVolVal.textContent = `${pct}%`;
+    pauseCallbacks.onVolumeChange?.(pct / 100);
+  });
+  qualityBtns.forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const q = btn.dataset.quality || 'high';
+      qualityBtns.forEach((b) => b.classList.toggle('active', b.dataset.quality === q));
+      if (setQualVal) setQualVal.textContent = q[0].toUpperCase() + q.slice(1);
+      pauseCallbacks.onQualityChange?.(q);
+    });
+  });
+  btnUnstuckTrail?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    pauseCallbacks.onUnstuck?.();
+    resumeFromOverlay();
+  });
+  btnSaveNow?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const ok = pauseCallbacks.onSaveNow?.();
+    if (overlaySaveStatus) {
+      overlaySaveStatus.textContent = ok ? '✓ Saved Just Now' : '● Progress Auto-Cached';
+    }
   });
 
   controller.onLockChange = (locked) => {
@@ -812,6 +894,18 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
       topoMap.toggle();
       return;
     }
+    if (e.code === 'Slash' && !e.repeat && !topoMap.isOpen() && !document.body.classList.contains('modal-active') && !document.body.classList.contains('permadeath-active')) {
+      e.preventDefault();
+      if (clickOverlay.classList.contains('hidden')) {
+        if (document.pointerLockElement) document.exitPointerLock?.();
+        controller.keys?.clear();
+        setOverlayTab('controls');
+        clickOverlay.classList.remove('hidden');
+      } else {
+        resumeFromOverlay();
+      }
+      return;
+    }
     if (e.code === 'Escape' && topoMap.isOpen()) {
       topoMap.close();
       return;
@@ -876,6 +970,28 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
   document.body.appendChild(contractBadge);
 
   return {
+    bindPauseSettings({ initial = null, onSensitivityChange = null, onVolumeChange = null, onQualityChange = null, onUnstuck = null, onSaveNow = null } = {}) {
+      pauseCallbacks.onSensitivityChange = onSensitivityChange;
+      pauseCallbacks.onVolumeChange = onVolumeChange;
+      pauseCallbacks.onQualityChange = onQualityChange;
+      pauseCallbacks.onUnstuck = onUnstuck;
+      pauseCallbacks.onSaveNow = onSaveNow;
+      if (initial) {
+        if (setSensSlider && Number.isFinite(initial.mouseSensitivity)) {
+          setSensSlider.value = initial.mouseSensitivity.toFixed(2);
+          if (setSensVal) setSensVal.textContent = `${initial.mouseSensitivity.toFixed(2)}×`;
+        }
+        if (setVolSlider && Number.isFinite(initial.masterVolume)) {
+          const pct = Math.round(initial.masterVolume * 100);
+          setVolSlider.value = String(pct);
+          if (setVolVal) setVolVal.textContent = `${pct}%`;
+        }
+        if (initial.qualityPreset) {
+          qualityBtns.forEach((b) => b.classList.toggle('active', b.dataset.quality === initial.qualityPreset));
+          if (setQualVal) setQualVal.textContent = initial.qualityPreset[0].toUpperCase() + initial.qualityPreset.slice(1);
+        }
+      }
+    },
     bindDialogueSystems({ characterRig = null, survivalState = null, combat = null, npcMemory = null, contractSystem = null, wagonManager = null, stableSystem = null, herdSim = null, herdHydrator = null } = {}) {
       if (characterRig) dialogueDeps.characterRig = characterRig;
       if (survivalState) dialogueDeps.survivalState = survivalState;
@@ -914,6 +1030,42 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
       }
       if (hudRegion && hudRegion.textContent !== loc.subtitle) {
         hudRegion.textContent = loc.subtitle;
+      }
+
+      // First-Visit Location / Wonder Discovery Banner (persisted in survivalState.discoveredLocations!)
+      const discSet = dialogueDeps.survivalState?.discoveredLocations;
+      if (
+        locBanner &&
+        discSet &&
+        !controller.isInPortraitMode() &&
+        !controller.devMode &&
+        !document.body.classList.contains('permadeath-active') &&
+        loc.title &&
+        loc.title !== lastBannerTitle
+      ) {
+        lastBannerTitle = loc.title;
+        if (!discSet.has(loc.title)) {
+          discSet.add(loc.title);
+          const eyebrowMap = {
+            wonder: '★ FRONTIER WONDER DISCOVERED',
+            settlement: 'SETTLEMENT REACHED',
+            native: 'TRIBAL TERRITORY',
+            lake: 'WATERS DISCOVERED',
+            coast: 'COASTLINE',
+            biome: 'NEW REGION ENTERED'
+          };
+          if (locBannerEyebrow) locBannerEyebrow.textContent = eyebrowMap[loc.kind] || 'FRONTIER DISCOVERY';
+          if (locBannerTitle) locBannerTitle.textContent = loc.title;
+          if (locBannerSub) locBannerSub.textContent = loc.subtitle || '';
+          locBanner.classList.add('visible');
+          locBannerTimer = 4.2;
+        }
+      }
+      if (locBannerTimer > 0) {
+        locBannerTimer -= dt;
+        if (locBannerTimer <= 0 && locBanner) {
+          locBanner.classList.remove('visible');
+        }
       }
 
       const { clock, phase } = lighting.getTimeLabel();

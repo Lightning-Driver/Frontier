@@ -1263,6 +1263,16 @@ export function createCombatSystem({
     getHudState,
     getAimHand,
     getDrawState,
+    getChambers: () => ({ ...chambers }),
+    setChambers: (data) => {
+      if (!data) return;
+      for (const id of WEAPON_IDS) {
+        if (Number.isFinite(data[id])) {
+          const spec = getWeaponSpec(id);
+          chambers[id] = clamp(Math.round(data[id]), 0, spec ? spec.magSize * 2 : 12);
+        }
+      }
+    },
     isArmed: () => Boolean(equippedId),
     isAiming: () => Boolean(equippedId && isAiming && drawTimer <= 0 && adsAlpha >= 0.35),
     isDrawing: () => drawTimer > 0,

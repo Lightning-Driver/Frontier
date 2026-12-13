@@ -2053,6 +2053,8 @@ export function createMacroWorld(seed = DEFAULT_WORLD_SEED) {
       let bestHalfW = 10;
       let bestDepth = 3.0;
       let bestSpeed = 1.0;
+      let bestFlowX = 1.0;
+      let bestFlowZ = 0.0;
       let bestInLake = false;
       let bestConfFade = 1.0;
       let found = false;
@@ -2082,6 +2084,9 @@ export function createMacroWorld(seed = DEFAULT_WORLD_SEED) {
           bestHalfW = lerp(a.halfWidth, b.halfWidth, t);
           bestDepth = lerp(a.depth, b.depth, t);
           bestSpeed = lerp(a.speed, b.speed, t);
+          const invLen = 1.0 / Math.sqrt(lenSq);
+          bestFlowX = vx * invLen;
+          bestFlowZ = vz * invLen;
           bestInLake = !!(a.inLake && b.inLake);
           bestConfFade = lerp(a.confluenceFade, b.confluenceFade, t);
           found = true;
@@ -2098,6 +2103,8 @@ export function createMacroWorld(seed = DEFAULT_WORLD_SEED) {
             valleyReach: localReach,
             channelDepth: bestDepth,
             speed: bestSpeed,
+            flowDirX: bestFlowX,
+            flowDirZ: bestFlowZ,
             inLake: bestInLake,
             confluenceFade: bestConfFade
           });

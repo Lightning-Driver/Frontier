@@ -6,6 +6,7 @@ import { createWagonRig } from '../vehicles/wagonRig.js';
 import { buildWeaponMesh } from '../combat/weaponModels.js';
 import { buildHipHolsterGroup, buildShoulderSlingGroup } from '../combat/gearModels.js';
 import { getTerrainHeight } from '../world/terrain.js';
+import { getMacroWorld } from '../world/macroWorld.js';
 import { generateNpcCharacterTraits, generateNpcHorseTraits } from './npcAppearance.js';
 import { findSettlementPath } from './npcNavGraph.js';
 import { NPC_ROLE } from './npcRegistry.js';
@@ -1981,6 +1982,22 @@ export class NpcHydrator {
     return spawned;
   }
 
+  _isNearAnyBridge(x, z, pad = 28) {
+    const mw = getMacroWorld();
+    // Port Merrick Stone Arch Bridge over Eastern River
+    if (Math.hypot(x - 62, z) <= 38 + pad) return true;
+    const bridges = mw?.bridges;
+    if (!bridges) return false;
+    for (let i = 0; i < bridges.length; i++) {
+      const br = bridges[i];
+      const maxR = (br.halfSpan || 18) + pad;
+      if (Math.abs(x - br.x) <= maxR && Math.abs(z - br.z) <= maxR) {
+        if (Math.hypot(x - br.x, z - br.z) <= maxR) return true;
+      }
+    }
+    return false;
+  }
+
   _computeFormationOffset(group, idx) {
     const dx = group.dirX || 1;
     const dz = group.dirZ || 0;
@@ -1989,6 +2006,15 @@ export class NpcHydrator {
     if (group.kind === GROUP_KIND.CARAVAN) {
       // Member 0 drives wagon; 1 & 2 ride flanking outriders; 3+ walk alongside/behind wagon
       if (idx === 0) return { x: 0, z: 0 };
+      const onBridge = this._isNearAnyBridge(group.x, group.z, 26);
+      if (onBridge) {
+        // Funnel outriders & settlers neatly into single/tight column so nobody rides off bridge railings!
+        if (idx === 1) return { x: rx * 0.9 + dx * 6.2, z: rz * 0.9 + dz * 6.2 };
+        if (idx === 2) return { x: -rx * 0.9 - dx * 5.2, z: -rz * 0.9 - dz * 5.2 };
+        const side = idx % 2 === 0 ? 1 : -1;
+        const back = -6.8 - Math.floor((idx - 3) / 2) * 2.5;
+        return { x: rx * side * 1.0 + dx * back, z: rz * side * 1.0 + dz * back };
+      }
       if (idx === 1) return { x: rx * 3.4 + dx * 2.2, z: rz * 3.4 + dz * 2.2 };
       if (idx === 2) return { x: -rx * 3.4 + dx * 1.4, z: -rz * 3.4 + dz * 1.4 };
       const side = idx % 2 === 0 ? 1 : -1;

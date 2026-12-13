@@ -44,7 +44,7 @@ export function addWorldCollider(colliders, group, lx, ly, lz, w, h, d) {
 /**
  * Registers a flat walkable floor/porch/balcony surface in world space.
  */
-export function addWalkableFloor(walkableSurfaces, group, lx, lz, w, d, topLocalY) {
+export function addWalkableFloor(walkableSurfaces, group, lx, lz, w, d, topLocalY, extra = null) {
   if (!walkableSurfaces) return;
   group.updateMatrixWorld(true);
   const hw = w / 2;
@@ -65,7 +65,7 @@ export function addWalkableFloor(walkableSurfaces, group, lx, lz, w, d, topLocal
     if (p.z > maxZ) maxZ = p.z;
     worldY = p.y;
   }
-  walkableSurfaces.push({ type: 'flat', minX, maxX, minZ, maxZ, y: worldY });
+  walkableSurfaces.push(extra ? { type: 'flat', minX, maxX, minZ, maxZ, y: worldY, ...extra } : { type: 'flat', minX, maxX, minZ, maxZ, y: worldY });
 }
 
 /**

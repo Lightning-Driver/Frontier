@@ -110,6 +110,9 @@ export function createCharacterCreator({
   horseRig = null,
   controller,
   lighting,
+  savedRun = null,
+  onResumeSavedRun = null,
+  onDiscardSavedRun = null,
   onDone = null
 }) {
   const root = document.getElementById('character-creator');
@@ -207,6 +210,34 @@ export function createCharacterCreator({
   headerActions.append(randBtn, resetBtn);
   drawerHeader.append(headerTitleWrap, headerActions);
 
+  // Top-level Saved Run Resume Card (shown when a living cached run exists in localStorage!)
+  let resumeCard = null;
+  if (savedRun && onResumeSavedRun) {
+    resumeCard = el('div', 'cc-resume-card');
+    const rName = savedRun.characterTraits?.name || 'Frontier Traveler';
+    const rDay = Math.max(1, Math.floor(savedRun.survival?.daysSurvived || 1));
+    const rCash = Number(savedRun.survival?.cash ?? 0).toFixed(2);
+    const rLoc = savedRun.locationTitle || 'The Frontier';
+    const rHead = el('div', 'cc-resume-title', `Resume Saved Journey — ${rName}`);
+    const rSub = el('div', 'cc-resume-sub', `Day ${rDay} · ${rLoc} · Cash $${rCash} · HP ${Math.round(savedRun.survival?.health ?? 100)}`);
+    const rBtns = el('div', 'cc-resume-actions');
+    const btnResume = el('button', 'cc-resume-btn', '▶ Resume Journey');
+    btnResume.type = 'button';
+    btnResume.addEventListener('click', () => {
+      onResumeSavedRun(savedRun);
+    });
+    const btnDiscard = el('button', 'cc-icon-btn', 'Discard Save');
+    btnDiscard.type = 'button';
+    btnDiscard.title = 'Delete cached run and create a brand-new traveler';
+    btnDiscard.addEventListener('click', () => {
+      onDiscardSavedRun?.();
+      resumeCard?.remove();
+      resumeCard = null;
+    });
+    rBtns.append(btnResume, btnDiscard);
+    resumeCard.append(rHead, rSub, rBtns);
+  }
+
   // Top-level Traveler | Horse Switcher
   const entitySwitch = el('div', 'cc-entity-switch');
   const btnTravelerEntity = el('button', 'cc-entity-btn active', 'Traveler');
@@ -256,7 +287,9 @@ export function createCharacterCreator({
   doneBtn.addEventListener('click', () => finishCreation());
 
   footer.append(viewRow, doneBtn);
-  drawer.append(drawerHeader, entitySwitch, tabsBar, contentArea, footer);
+  drawer.append(drawerHeader);
+  if (resumeCard) drawer.append(resumeCard);
+  drawer.append(entitySwitch, tabsBar, contentArea, footer);
   root.appendChild(drawer);
 
   // =========================================================================
@@ -949,6 +982,16 @@ export function createCharacterCreator({
     });
   }
 
+  function dismissForResume() {
+    if (!isOpen) return;
+    isOpen = false;
+    lockedAfterStart = true;
+    if (lighting) lighting.paused = false;
+    root.classList.add('hidden');
+    root.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('creator-active');
+  }
+
   // Pause time of day during initial character & horse customization
   if (lighting) lighting.paused = true;
   document.body.classList.add('creator-active');
@@ -962,6 +1005,7 @@ export function createCharacterCreator({
   return {
     open,
     finishCreation,
+    dismissForResume,
     isOpen: () => isOpen,
     getTraits: () => sanitizeCharacterTraits(traits),
     getHorseTraits: () => sanitizeHorseTraits(horseTraits)

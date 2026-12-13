@@ -935,7 +935,7 @@ export function buildWesternSettlement(scene, lighting, colliders = [], {
     const bridge = new THREE.Group();
     bridge.position.set(bx, 0.22, originZ);
     addBox(bridge, bridgeSpan, 0.26, 5.4, m.woodWeathered, 0, 0, 0);
-    addWalkableFloor(walkableSurfaces, bridge, 0, 0, bridgeSpan + 0.6, 5.4, 0.13);
+    addWalkableFloor(walkableSurfaces, bridge, 0, 0, bridgeSpan + 0.6, 5.4, 0.13, { isBridge: true });
     // Timber support pilings driven deep into the creek bed
     for (const px of [-5.6, -2.0, 2.0, 5.6]) {
       for (const pz of [-2.2, 2.2]) {

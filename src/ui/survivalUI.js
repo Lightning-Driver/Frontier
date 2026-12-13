@@ -2,6 +2,7 @@
 // Interactive Gold Panning Minigame, Frontier Toasts, Wound Vignette & Permadeath Epitaph Screen.
 
 import { describeCharacterAppearance, sanitizeCharacterTraits } from '../character/characterSchema.js';
+import { computeOutfitConcealment, formatConcealmentTags } from '../character/clothingSchema.js';
 import { computeOutfitInsulation } from '../survival/survivalState.js';
 import { GOLD_ITEM_IDS, formatMoney, getItemDef } from '../survival/itemCatalog.js';
 
@@ -26,6 +27,7 @@ export function createSurvivalUI({
   characterRig,
   lighting,
   npcSim,
+  npcMemory = null,
   campfireSystem,
   goldPanning,
   audio = null
@@ -43,6 +45,7 @@ export function createSurvivalUI({
   const badgeFire = document.getElementById('sv-badge-fire');
   const hotbarEl = document.getElementById('hud-hotbar');
   const vignetteEl = document.getElementById('wound-vignette');
+  const climateVignetteEl = document.getElementById('climate-vignette');
   const toastHost = document.getElementById('frontier-toasts');
 
   // Modals
@@ -307,6 +310,22 @@ export function createSurvivalUI({
       rigStrip.appendChild(flipBtn);
     }
     body.appendChild(rigStrip);
+
+    // Witness Identity & Frontier Reputation Card ("How the Frontier Describes You")
+    const witnessDesc = describeCharacterAppearance(t);
+    const hiddenTags = formatConcealmentTags(computeOutfitConcealment(t.outfit));
+    const activeReports = npcMemory?.reports?.filter((r) => !r.resolved) || [];
+    const totalBounty = activeReports.reduce((sum, r) => sum + (r.bounty || 0), 0);
+    const idBox = el('div', 'frontier-tip-box');
+    idBox.innerHTML =
+      `<strong>How Witnesses Describe You:</strong> ${witnessDesc}` +
+      (hiddenTags.length > 0 ? ` <span style="color:#a6ebb4;">(Concealed: ${hiddenTags.join(', ')})</span>` : '') +
+      `<br /><strong>Frontier Standing:</strong> ` +
+      (totalBounty > 0
+        ? `<span style="color:#ff988a;">${activeReports.length} Active Witness Report(s) · $${totalBounty} Regional Bounty</span>`
+        : `<span style="color:#a6ebb4;">Clean Record</span>`) +
+      ` · Contracts: <strong>${survivalState.contractsCompleted || 0}</strong> · Drover Prestige: <strong>${survivalState.droverPrestige ?? 10}</strong> · Places Discovered: <strong>${survivalState.discoveredLocations?.size || 1}</strong>`;
+    body.appendChild(idBox);
 
     // --- Section 1: On Your Person (Pockets + Worn Trail Pack) ---
     const pHeader = el('div', 'frontier-assayer-banner');
@@ -723,9 +742,14 @@ export function createSurvivalUI({
     const rest2Btn = el('button', 'frontier-buy-btn primary', 'Rest 2 Hours');
     rest2Btn.type = 'button';
     rest2Btn.addEventListener('click', () => {
+      const restLines = [
+        'You warm your boots beside the crackling coals as two quiet hours pass.',
+        'Woodsmoke drifts across the sky; your breathing steadies and strength returns.',
+        'The embers pop softly in the wind — rested and warmed for the trail ahead.'
+      ];
       survivalState.restAtCampfire({ hours: 2.0, lighting, npcSim });
       audio?.foley?.playConsumeSound?.('campfire');
-      showToast('Rested 2 hours by the warm fire.', 'warm');
+      showToast(restLines[Math.floor(Math.random() * restLines.length)], 'warm');
       renderCampfire();
     });
     rest2Foot.appendChild(rest2Btn);
@@ -745,9 +769,14 @@ export function createSurvivalUI({
     const dawnBtn = el('button', 'frontier-buy-btn primary', 'Sleep Until Dawn');
     dawnBtn.type = 'button';
     dawnBtn.addEventListener('click', () => {
+      const dawnLines = [
+        'You wake to cold ash and a pale eastern sky stretching across the frontier.',
+        'First light breaks over the horizon as the last embers fade into gray ash.',
+        'Morning dew chills the air, but your bones are rested and ready to ride.'
+      ];
       survivalState.restAtCampfire({ hours: clampedDawn, lighting, npcSim });
       audio?.foley?.playConsumeSound?.('campfire');
-      showToast('Woke refreshed at dawn.', 'warm');
+      showToast(dawnLines[Math.floor(Math.random() * dawnLines.length)], 'warm');
       closeCampfire();
     });
     dawnFoot.appendChild(dawnBtn);
@@ -977,10 +1006,18 @@ export function createSurvivalUI({
       ['Days Survived', `${summary.daysSurvived.toFixed(1)} days`],
       ['Frontier Traveled', `${summary.distanceKm.toFixed(2)} km`],
       ['Gold Sold', formatMoney(summary.goldEarnedTotal)],
-      ['Pans Sifted', String(summary.goldPannedCount)],
+      ['Contracts Completed', String(summary.contractsCompleted || 0)],
+      ['Settlements Visited', String(summary.settlementsVisited.length)],
+      ['Places Discovered', String(summary.discoveredLocations?.length || summary.settlementsVisited.length)],
       ['Campfires Lit', String(summary.campfiresLit)],
-      ['Settlements Visited', String(summary.settlementsVisited.length)]
+      ['Cash Remaining', formatMoney(summary.cashRemaining || 0)]
     ];
+    if ((summary.headDeliveredTotal || 0) > 0) {
+      rows.push(['Cattle Delivered', `${summary.headDeliveredTotal} head`]);
+    }
+    if ((summary.wildHorsesTamed || 0) > 0) {
+      rows.push(['Wild Horses Tamed', String(summary.wildHorsesTamed)]);
+    }
     for (const [k, v] of rows) {
       const cell = el('div', 'pd-stat-cell');
       cell.append(el('div', 'pd-stat-val', v), el('div', 'pd-stat-lbl', k));
@@ -1089,6 +1126,23 @@ export function createSurvivalUI({
       const bleedPulse = survivalState.bleeding > 0 ? 0.25 + 0.15 * Math.sin(performance.now() * 0.008) : 0;
       const alpha = Math.min(0.82, Math.max(survivalState.damageFlash * 0.65, lowHp * 0.55 + bleedPulse));
       vignetteEl.style.opacity = alpha.toFixed(3);
+    }
+
+    // Subtle Cold Frost / Scorching Heat / Dehydration atmospheric screen-edge cue
+    if (climateVignetteEl) {
+      const coldFrac = survivalState.bodyTemp < 28 ? Math.min(1, (28 - survivalState.bodyTemp) / 22) : 0;
+      const heatFrac = survivalState.bodyTemp > 78 ? Math.min(1, (survivalState.bodyTemp - 78) / 18) : 0;
+      const thirstFrac = survivalState.thirst < 22 ? Math.min(1, (22 - survivalState.thirst) / 22) : 0;
+      const warmStress = Math.max(heatFrac, thirstFrac * 0.75);
+      if (coldFrac > 0.02) {
+        climateVignetteEl.style.background = 'radial-gradient(circle at center, rgba(145, 205, 255, 0) 56%, rgba(130, 198, 255, 0.42) 100%)';
+        climateVignetteEl.style.opacity = (coldFrac * 0.78).toFixed(3);
+      } else if (warmStress > 0.02) {
+        climateVignetteEl.style.background = 'radial-gradient(circle at center, rgba(255, 166, 77, 0) 58%, rgba(235, 128, 42, 0.36) 100%)';
+        climateVignetteEl.style.opacity = (warmStress * 0.72).toFixed(3);
+      } else {
+        climateVignetteEl.style.opacity = '0';
+      }
     }
 
     // Throttle DOM text updates to ~10 Hz

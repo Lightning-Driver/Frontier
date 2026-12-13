@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { WORLD_CONFIG } from '../config/worldConfig.js';
 import { getTerrainHeight } from '../world/terrain.js';
+import { getMacroWorld } from '../world/macroWorld.js';
 import { HORSE_STANDARD_STATS, getHorseGaitByIndex } from '../character/horseSchema.js';
 import { DynamicRopeMesh } from '../vehicles/wagonRig.js';
 
@@ -147,6 +148,8 @@ export class PlayerController {
     this.devMode = false;
     this.flySpeed = 18.0;
     this.hitboxDebug = false;
+    this.mouseSensitivity = 1.0;
+    this._devKeyUnlocked = typeof window !== 'undefined' && window.location.search.includes('dev=1');
 
     this.keys = new Set();
     this.isLocked = false;
@@ -1069,7 +1072,7 @@ export class PlayerController {
         const dy = e.clientY - this._dragLookLastY;
         this._dragLookLastX = e.clientX;
         this._dragLookLastY = e.clientY;
-        const sensitivity = 0.0042;
+        const sensitivity = 0.0042 * (this.mouseSensitivity || 1.0);
         this.yaw -= dx * sensitivity;
         this._clampMountedLookYaw();
         const minPitch = this.cameraMode === 'third_person' ? -0.92 : -Math.PI / 2 + 0.02;
@@ -1081,7 +1084,7 @@ export class PlayerController {
     window.addEventListener('mousemove', (e) => {
       if (!this.isLocked) return;
       if (this.isInPortraitMode()) return;
-      const sensitivity = 0.0021;
+      const sensitivity = 0.0021 * (this.mouseSensitivity || 1.0);
       this.yaw -= e.movementX * sensitivity;
       this._clampMountedLookYaw();
       const minPitch = this.cameraMode === 'third_person' ? -0.92 : -Math.PI / 2 + 0.02;
@@ -1101,7 +1104,9 @@ export class PlayerController {
         return;
       }
 
-      if (e.code === 'KeyF' || e.code === 'F2') {
+      // Guardrail on Dev Fly Mode so jam players don't accidentally hit F:
+      // Requires Shift+F or F2 (or single-key F when ?dev=1 or already in Dev Mode to exit)
+      if (e.code === 'F2' || (e.code === 'KeyF' && (e.shiftKey || this.devMode || this._devKeyUnlocked))) {
         e.preventDefault();
         this.setDevMode(!this.devMode);
       } else if (e.code === 'KeyV') {
@@ -1690,6 +1695,13 @@ export class PlayerController {
       }
     }
 
+    // River current pushes mounted horses downstream in deep flowing channels (resisted better than on foot)
+    this._applyRiverCurrent(this.horsePosition, this.horsePosition.y, dt, {
+      resistance: 0.58,
+      radius: 0.56,
+      eyeOffset: 1.65
+    });
+
     const actualDist = Math.hypot(this.horsePosition.x - prevX, this.horsePosition.z - prevZ);
     const actualSpeed = dt > 0.0001 ? actualDist / dt : 0;
     if (actualSpeed < Math.abs(this._horseSpeed) * 0.45 && Math.abs(targetSpeed) > 0.2) {
@@ -1812,6 +1824,14 @@ export class PlayerController {
         w.speed *= 0.25;
       }
     }
+
+    // River current gently nudges wagons downstream when fording deep rivers (zero effect on bridges!)
+    this._applyRiverCurrent(w.position, w.position.y, dt, {
+      resistance: 0.34,
+      radius: Math.max(w.spec.colliderHalfX, 0.95),
+      eyeOffset: 1.65,
+      ignoreWagon: w
+    });
 
     // Align wagon pitch, roll & height smoothly to terrain/cobblestones
     this.wagonManager?.alignWagonToGround(w, (x, z, refY) => this._getSupportHeight(x, z, refY), Math.min(1, dt * 10));
@@ -1999,6 +2019,77 @@ export class PlayerController {
     this._horseVelY = 0;
   }
 
+  /**
+   * Returns the highest bridge deck / approach ramp Y at (x, z), or null if not over a bridge.
+   * Used so NPCs, horses, and caravan wagons NEVER fall through bridges over deep riverbeds!
+   */
+  _getBridgeSurfaceHeight(x, z) {
+    let bestY = null;
+    for (let i = 0; i < this.walkableSurfaces.length; i++) {
+      const s = this.walkableSurfaces[i];
+      if (!s.isBridge) continue;
+      if (s.type === 'flat') {
+        if (x >= s.minX && x <= s.maxX && z >= s.minZ && z <= s.maxZ) {
+          if (bestY === null || s.y > bestY) bestY = s.y;
+        }
+      } else if (s.type === 'ramp') {
+        const dx = x - s.p0.x;
+        const dz = z - s.p0.z;
+        const along = dx * s.dir.x + dz * s.dir.z;
+        if (along >= -0.35 && along <= s.length + 0.35) {
+          const across = Math.abs(dx * s.perp.x + dz * s.perp.z);
+          if (across <= s.halfWidth) {
+            const t = THREE.MathUtils.clamp(along / s.length, 0, 1);
+            const rampY = THREE.MathUtils.lerp(s.p0.y, s.p1.y, t);
+            if (bestY === null || rampY > bestY) bestY = rampY;
+          }
+        }
+      }
+    }
+    return bestY;
+  }
+
+  /**
+   * Applies simple downstream river current displacement when wading/fording in a flowing river.
+   * Scales with river flow speed, water depth above feet, and mid-channel vs bank position.
+   * Automatically skipped when standing on a bridge deck!
+   */
+  _applyRiverCurrent(posVec, feetY, dt, {
+    resistance = 1.0,
+    radius = this.playerRadius,
+    eyeOffset = this.eyeHeight,
+    ignoreWagon = this.activeWagon
+  } = {}) {
+    if (dt <= 0) return 0;
+    const bridgeY = this._getBridgeSurfaceHeight(posVec.x, posVec.z);
+    if (bridgeY !== null && feetY >= bridgeY - 0.65) return 0;
+
+    const riv = getMacroWorld().queryRiver(posVec.x, posVec.z);
+    if (!riv || riv.inLake || riv.dist > riv.halfWidth * 1.04) return 0;
+
+    const waterDepth = riv.waterY - feetY;
+    if (waterDepth <= 0.22) return 0;
+
+    const depthFrac = THREE.MathUtils.clamp((waterDepth - 0.22) / 1.15, 0, 1);
+    const bankFade = 1.0 - THREE.MathUtils.smoothstep(riv.dist, riv.halfWidth * 0.55, riv.halfWidth * 1.04);
+    const driftSpeed = (riv.speed || 1.0) * 1.35 * depthFrac * bankFade * resistance;
+    if (driftSpeed <= 0.02) return 0;
+
+    const pushX = (riv.flowDirX || 0) * driftSpeed * dt;
+    const pushZ = (riv.flowDirZ || 0) * driftSpeed * dt;
+    const eyeRefY = feetY + eyeOffset;
+
+    const tryX = posVec.x + pushX;
+    if (!this._collidesHorizontal(tryX, eyeRefY, posVec.z, radius, posVec.x, posVec.z, ignoreWagon)) {
+      posVec.x = tryX;
+    }
+    const tryZ = posVec.z + pushZ;
+    if (!this._collidesHorizontal(posVec.x, eyeRefY, tryZ, radius, posVec.x, posVec.z, ignoreWagon)) {
+      posVec.z = tryZ;
+    }
+    return depthFrac;
+  }
+
   _getSupportHeight(x, z, currentFeetY) {
     let bestY = getTerrainHeight(x, z);
     const maxStepY = currentFeetY + this.stepUpHeight;
@@ -2103,10 +2194,19 @@ export class PlayerController {
     const isLimping = this.hasLimp ? this.hasLimp() : false;
     this._isSprinting = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && hasStamina && !isLimping;
 
+    // Gentle wading drag + downstream river current displacement when standing in flowing river water
+    const curFeetY = this.position.y - this.eyeHeight;
+    const riverDepthFrac = this._applyRiverCurrent(this.position, curFeetY, dt, {
+      resistance: 1.0,
+      radius: this.playerRadius,
+      eyeOffset: this.eyeHeight
+    });
+
     if (move.lengthSq() > 0 && !this.isGameplayBlocked?.()) {
       move.normalize();
       const baseSpeed = this._isSprinting ? this.sprintSpeed : (isLimping ? this.walkSpeed * 0.68 : this.walkSpeed);
-      const speed = this.isLeadingHorse ? Math.min(baseSpeed, 4.9) : baseSpeed;
+      const wadeMult = 1.0 - riverDepthFrac * 0.32;
+      const speed = (this.isLeadingHorse ? Math.min(baseSpeed, 4.9) : baseSpeed) * wadeMult;
       const stepX = move.x * speed * dt;
       const stepZ = move.z * speed * dt;
 

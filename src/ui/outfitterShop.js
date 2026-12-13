@@ -124,15 +124,6 @@ export function createOutfitterShop({ characterRig, controller, survivalState = 
     }
   });
 
-  const provisionsBtn = el('button', 'cc-icon-btn', 'Provisions');
-  provisionsBtn.type = 'button';
-  provisionsBtn.title = 'Step to the General Store & Assayer Counter';
-  provisionsBtn.addEventListener('click', () => {
-    const shopRef = currentShop;
-    close({ revertUnowned: true, reopenLock: false });
-    onOpenProvisions?.(shopRef);
-  });
-
   const randBtn = el('button', 'cc-icon-btn', 'Try Random');
   randBtn.type = 'button';
   randBtn.addEventListener('click', () => {
@@ -140,8 +131,34 @@ export function createOutfitterShop({ characterRig, controller, survivalState = 
     applyOutfitPatch(nextOutfit, true);
   });
 
-  headerActions.append(revertBtn, randBtn, provisionsBtn);
+  const closeShopBtn = el('button', 'cc-icon-btn', 'Exit');
+  closeShopBtn.type = 'button';
+  closeShopBtn.title = 'Exit Fitting Room (cancels unowned try-ons)';
+  closeShopBtn.addEventListener('click', () => close({ revertUnowned: true }));
+
+  headerActions.append(revertBtn, randBtn, closeShopBtn);
   drawerHeader.append(headerText, headerActions);
+
+  // Unified Store Department Switcher (Clothing [Active] | Provisions | Gunsmith | Sell Gold)
+  const deptBar = el('div', 'shop-dept-bar');
+  const deptClothing = el('button', 'shop-dept-btn active', '🧥 Clothing');
+  deptClothing.type = 'button';
+  const jumpDept = (tabId) => {
+    const shopRef = currentShop;
+    close({ revertUnowned: true, reopenLock: false });
+    onOpenProvisions?.(shopRef, tabId);
+  };
+  const deptProv = el('button', 'shop-dept-btn', '🎒 Provisions');
+  deptProv.type = 'button';
+  deptProv.addEventListener('click', () => jumpDept('provisions'));
+  const deptGuns = el('button', 'shop-dept-btn', '🔫 Gunsmith');
+  deptGuns.type = 'button';
+  deptGuns.addEventListener('click', () => jumpDept('gunsmith'));
+  const deptGold = el('button', 'shop-dept-btn', '⚖️ Sell Gold');
+  deptGold.type = 'button';
+  deptGold.addEventListener('click', () => jumpDept('assayer'));
+  deptBar.append(deptClothing, deptProv, deptGuns, deptGold);
+  if (!onOpenProvisions) deptBar.style.display = 'none';
 
   // 6 Wardrobe Category Tabs
   const tabsBar = el('div', 'cc-tabs');
@@ -169,7 +186,7 @@ export function createOutfitterShop({ characterRig, controller, survivalState = 
   doneBtn.addEventListener('click', () => handleConfirmPurchase());
   footer.append(summaryLine, doneBtn);
 
-  drawer.append(drawerHeader, tabsBar, contentArea, footer);
+  drawer.append(drawerHeader, deptBar, tabsBar, contentArea, footer);
   root.append(stage, drawer);
 
   // =========================================================================

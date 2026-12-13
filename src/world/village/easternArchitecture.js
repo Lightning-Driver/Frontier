@@ -805,7 +805,7 @@ export function addStoneArchBridge(parent, mats, lighting, colliders, walkableSu
   const deck = new THREE.Mesh(new THREE.BoxGeometry(span, 0.36, width), deckMat);
   deck.receiveShadow = deck.castShadow = true;
   g.add(deck);
-  addWalkableFloor(walkableSurfaces, g, 0, 0, span + 0.4, width, 0.18);
+  addWalkableFloor(walkableSurfaces, g, 0, 0, span + 0.4, width, 0.18, { isBridge: true });
 
   // Smooth cobblestone approach ramps at both ends connecting road level (world y ≈ 0) to deck top (world y + 0.18)
   const rampLen = 3.6;
@@ -834,12 +834,13 @@ export function addStoneArchBridge(parent, mats, lighting, colliders, walkableSu
       const dirX = -side;
       walkableSurfaces.push({
         type: 'ramp',
+        isBridge: true,
         p0: new THREE.Vector3(p0x, 0.0, z),
         p1: new THREE.Vector3(p1x, deckTopWorldY, z),
         dir: new THREE.Vector3(dirX, 0, 0),
         perp: new THREE.Vector3(0, 0, 1),
         length: rampLen,
-        halfWidth: width * 0.5
+        halfWidth: width * 0.52
       });
     }
   }

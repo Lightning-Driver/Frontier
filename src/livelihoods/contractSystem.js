@@ -574,6 +574,9 @@ export class ContractSystem {
     if (!c) return;
     c.status = 'completed';
     this.completedCount++;
+    if (this.survivalState) {
+      this.survivalState.contractsCompleted = (this.survivalState.contractsCompleted || 0) + 1;
+    }
     this.history.unshift({ ...c });
     if (this.history.length > 16) this.history.length = 16;
 
