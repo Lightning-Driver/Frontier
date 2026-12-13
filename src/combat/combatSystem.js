@@ -26,10 +26,12 @@ export function createCombatSystem({
   characterRig,
   survivalState,
   npcHydrator,
+  herdHydrator = null,
   audio,
   colliders = [],
   terrainStreamer = null
 }) {
+  let _herdHydrator = herdHydrator;
   const combatAudio = new CombatAudio(audio.engine);
 
   // Ensure camera is in scene so 1st-person viewmodel children render cleanly!
@@ -711,6 +713,7 @@ export function createCombatSystem({
 
     // Fire 1 slug (Revolver / Rifle) or 8 buckshot pellets (Coach Shotgun)!
     const npcHitAccum = new Map();
+    const animalHitAccum = new Map();
     let anyRicochet = false;
 
     for (let p = 0; p < spec.pellets; p++) {
@@ -731,6 +734,7 @@ export function createCombatSystem({
       let bestDist = cover.dist;
       let hitEnt = null;
       let hitResult = null;
+      let hitAnimal = null;
 
       // Test active hydrated NPCs' articulated anatomical hitboxes!
       if (npcHydrator?.active) {
@@ -761,10 +765,31 @@ export function createCombatSystem({
         }
       }
 
+      // Also test active hydrated Wild Buffalo, Longhorn Cattle & Wild Horses!
+      if (_herdHydrator?.raycastAnimals) {
+        _raycaster.set(_rayOrigin, _rayDir);
+        _raycaster.far = bestDist;
+        const aDmg = computeRangeAdjustedDamage(spec, Math.min(bestDist, 45));
+        const aHit = _herdHydrator.raycastAnimals(_raycaster, aDmg, bestDist);
+        if (aHit && aHit.distance < bestDist) {
+          bestDist = aHit.distance;
+          hitEnt = null;
+          hitResult = null;
+          hitAnimal = aHit;
+        }
+      }
+
       const endPoint = _tmpHit.copy(_rayOrigin).addScaledVector(_rayDir, bestDist);
       spawnTracer(_tmpA, endPoint, false);
 
-      if (hitEnt && hitResult) {
+      if (hitAnimal) {
+        spawnImpact(endPoint, 0xc83a2e);
+        const aid = hitAnimal.entity.id;
+        const rec = animalHitAccum.get(aid) || { hit: hitAnimal, totalDamage: 0, isFatal: false };
+        rec.totalDamage += hitAnimal.impact?.damage || 25;
+        if (hitAnimal.impact?.isFatal) rec.isFatal = true;
+        animalHitAccum.set(aid, rec);
+      } else if (hitEnt && hitResult) {
         spawnImpact(endPoint, 0xc83a2e);
         const rec = npcHitAccum.get(hitEnt.id) || { ent: hitEnt, totalDamage: 0, bestHit: hitResult, pellets: 0, isFatal: false };
         rec.totalDamage += hitResult.damage;
@@ -801,8 +826,29 @@ export function createCombatSystem({
       }
     }
 
-    // Alert nearby NPCs (townsfolk flee, outlaws engage!)
+    // Apply accumulated hits to struck wildlife/cattle!
+    if (animalHitAccum.size > 0 && _herdHydrator) {
+      combatAudio.playAction('flesh_hit');
+      for (const rec of animalHitAccum.values()) {
+        const outcome = _herdHydrator.applyAnimalBallisticHit({
+          ...rec.hit,
+          impact: {
+            ...rec.hit.impact,
+            damage: Math.round(rec.totalDamage),
+            isFatal: rec.isFatal
+          }
+        }, controller.position);
+        hitMarkerTimer = 0.24;
+        hitMarkerFatal = Boolean(outcome?.killed || rec.isFatal);
+        hitMarkerLabel = outcome?.killed
+          ? `DOWNED — ${rec.hit.impact?.label || 'Vital'}`
+          : `${rec.hit.impact?.label || 'Hit'} (${Math.round(rec.totalDamage)} dmg)`;
+      }
+    }
+
+    // Alert nearby NPCs (townsfolk flee, outlaws engage!) and spook nearby herds into contagious fear/stampedes!
     npcHydrator?.notifyGunshot?.(controller.position, equippedId);
+    _herdHydrator?.notifyGunshot?.(controller.position, equippedId === 'coach_shotgun' ? 1.2 : 1.0);
     return true;
   }
 
@@ -811,6 +857,7 @@ export function createCombatSystem({
    */
   function fireNpcShot({ shooterPos, shooterName = 'Outlaw', targetPos, weaponId = 'revolver_colt', accuracy = 0.42 }) {
     if (survivalState.isDead || controller.devMode || controller.isInPortraitMode()) return;
+    _herdHydrator?.notifyGunshot?.(shooterPos, 0.92);
 
     const dist = shooterPos.distanceTo(targetPos);
     combatAudio.playGunshot(weaponId, dist);
@@ -1211,6 +1258,7 @@ export function createCombatSystem({
     startReload,
     firePlayerWeapon,
     fireNpcShot,
+    setHerdHydrator: (hh) => { _herdHydrator = hh; },
     combatAudio,
     getHudState,
     getAimHand,

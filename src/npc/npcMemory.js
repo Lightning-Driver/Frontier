@@ -171,6 +171,7 @@ export function buildPlayerVisibleSnapshot({
     parched: Boolean(survivalState && survivalState.thirst < 32),
     hungry: Boolean(survivalState && survivalState.hunger < 32),
     cash: survivalState ? survivalState.cash : 0,
+    droverPrestige: survivalState ? (survivalState.droverPrestige ?? 10) : 10,
     isMounted: Boolean(controller?.isMounted),
     outfitSummary: outfitNotes.join(', '),
     fullDescription: describeCharacterAppearance(traits)

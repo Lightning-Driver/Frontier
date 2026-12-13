@@ -768,8 +768,8 @@ export function buildRailheadTown(scene, lighting, colliders = [], {
   }
 
   addCoveredWagon(townGroup, m, wx(-46), wy(-46, 6.2), wz(6.2), -Math.PI / 2 + 0.1, { colliders });
-  addHitchingPost(townGroup, m, wx(-16), wy(-16, -7.8), wz(-7.8), 0, { colliders });
-  addHitchingPost(townGroup, m, wx(14), wy(14, -7.8), wz(-7.8), 0, { colliders });
+  addHitchingPost(townGroup, m, wx(-16), wy(-16, -7.8), wz(-7.8), 0, { colliders, interactables, title: `${name} West Hitching Post` });
+  addHitchingPost(townGroup, m, wx(14), wy(14, -7.8), wz(-7.8), 0, { colliders, interactables, title: `${name} East Hitching Post` });
 
   // --- Town Square, Main Street & Civic Props ---
   addNoticeBoard(townGroup, m, wx(-11.8), baseY, wz(9.4), 0.35, { colliders });

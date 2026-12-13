@@ -62,6 +62,7 @@ export class NpcWorldSimulation {
     this.settlementNews = new Map(); // Map<settlementId, Array<event>>
     this.groupNews = new Map();      // Map<groupId, Array<event>>
     this.npcMemory = null;
+    this.herdSim = null;
     this._nextEventId = 1;
 
     // World clock tracking
@@ -92,6 +93,42 @@ export class NpcWorldSimulation {
     const hh = String(Math.floor(totalMins / 60) % 24).padStart(2, '0');
     const mm = String(totalMins % 60).padStart(2, '0');
     return { day: dayNum, clock: `${hh}:${mm}` };
+  }
+
+  bindHerdSimulation(herdSim) {
+    this.herdSim = herdSim || null;
+  }
+
+  /**
+   * Removes an eligible NPC from their settlement pool (if settled) so they can ride as
+   * part of the player's hired cowboy crew without town routines reclaiming them.
+   */
+  releaseNpcForPlayerCrew(npcId, crewGroupId = -99) {
+    if (npcId == null || npcId < 0 || npcId >= this.registry.poolSize) return false;
+    // Remove from any settlement pool
+    for (const pool of this.registry.settlementPools.values()) {
+      const idx = pool.indexOf(npcId);
+      if (idx !== -1) {
+        pool.splice(idx, 1);
+        break;
+      }
+    }
+    this.registry.role[npcId] = NPC_ROLE.COWBOY;
+    this.registry.state[npcId] = NPC_STATE.ROAMING;
+    this.registry.locationIdx[npcId] = -1;
+    this.registry.groupId[npcId] = crewGroupId;
+    return true;
+  }
+
+  returnNpcFromPlayerCrew(npcId, x = 0, z = 0) {
+    if (npcId == null || npcId < 0 || npcId >= this.registry.poolSize) return false;
+    const near = this._nearestSettlement(x, z);
+    const loc = near ? this.routes.byId.get(near.id) : this.routes.byId.get('broken_spur_ranch');
+    if (loc) {
+      this.registry.settleIntoLocation(npcId, null, loc.id, loc.locIndex);
+      return true;
+    }
+    return false;
   }
 
   bindMemoryStore(npcMemory) {
@@ -362,17 +399,23 @@ export class NpcWorldSimulation {
       });
     }
 
-    // 3. 3 Cowboy Cattle Drives across the Plains & Borderlands (cattle walk: ~2.2 - 3.0 m/s)
+    // 3. 4 Cowboy Cattle Drives across the Open Plains & Borderlands (cattle walk: ~2.1 - 2.9 m/s)
+    // Each cowboy group is merged 1-to-1 with a finite macro Longhorn cattle herd in herdWorldSim.js!
     for (let i = 0; i < this.routes.cowboyRoutes.length; i++) {
       const rt = this.routes.cowboyRoutes[i];
-      this._launchWildernessGroup(GROUP_KIND.COWBOYS, rt, {
+      const grp = this._launchWildernessGroup(GROUP_KIND.COWBOYS, rt, {
         role: NPC_ROLE.COWBOY,
         faction: NPC_FACTION.COLONIAL,
         count: 3 + Math.floor(r() * 2),
-        speed: HORSE_STANDARD_STATS.walkSpeed * 0.62 + r() * 0.75,
-        progress: r(),
+        speed: HORSE_STANDARD_STATS.walkSpeed * 0.58 + r() * 0.65,
+        progress: (0.14 + i * 0.21 + r() * 0.14) % 1,
         name: `Cattle Drive (${rt.label})`
       });
+      if (grp) {
+        grp.herdId = null;
+        grp.brand = i === 0 ? 'broken_spur' : i === 1 ? 'prairie_crossing' : i === 2 ? 'redwater' : 'borderlands';
+        grp.grazingPauseTimer = 0;
+      }
     }
 
     // 4. 3 Lone Miners / Prospectors wandering mountain creeks & rims (foot/pack-mule walk: ~2.0 - 2.8 m/s)
@@ -775,6 +818,24 @@ export class NpcWorldSimulation {
       // If the player is physically driving this caravan's wagon, let playerController & npcHydrator drive its position!
       if (g.playerDriven) {
         continue;
+      }
+
+      // Periodic midday grazing pauses for Cowboy Cattle Drives so hands circle the herd calmly!
+      if (g.kind === GROUP_KIND.COWBOYS && g.mode !== 'camp' && g.mode !== 'retreat') {
+        if (g.grazingPauseTimer > 0) {
+          g.grazingPauseTimer = Math.max(0, g.grazingPauseTimer - simSeconds);
+          g.mode = 'grazing';
+          g.speed = 0;
+          continue;
+        } else if (g.mode === 'grazing') {
+          g.mode = 'patrol';
+          g.speed = g.cruiseSpeed || HORSE_STANDARD_STATS.walkSpeed * 0.65;
+        } else if (simHour >= 11.5 && simHour <= 14.5 && this.rng() < 0.008) {
+          g.grazingPauseTimer = 75 + this.rng() * 85;
+          g.mode = 'grazing';
+          g.speed = 0;
+          continue;
+        }
       }
 
       // Nighttime Trail Camping: most caravans, merchants, cowboys & miners stop and make camp at night!

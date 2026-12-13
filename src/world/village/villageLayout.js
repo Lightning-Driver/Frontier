@@ -270,7 +270,7 @@ export function buildWesternSettlement(scene, lighting, colliders = [], {
 
     addBarrel(g, m, -3.9, fy, 5.6, { colliders });
     addCrate(g, m, 3.8, fy, 5.5, { size: 0.74, rotY: 0.15, colliders });
-    addHitchingPost(villageGroup, m, bx + 2.8, by, bz + 8.0, 0, { colliders });
+    addHitchingPost(villageGroup, m, bx + 2.8, by, bz + 8.0, 0, { colliders, interactables, title: 'General Store Hitching Post' });
     villageGroup.add(g);
   }
 
@@ -413,7 +413,7 @@ export function buildWesternSettlement(scene, lighting, colliders = [], {
     addStockedShelf(g, m, 2.4, uy, -5.0, { width: 2.6, style: 'books', colliders });
     addChair(g, m, 0.5, uy, -4.5, 0, { colliders });
 
-    addHitchingPost(villageGroup, m, bx - 3.6, by, bz + 8.8, 0, { colliders });
+    addHitchingPost(villageGroup, m, bx - 3.6, by, bz + 8.8, 0, { colliders, interactables, title: 'Saloon Hitching Post' });
     villageGroup.add(g);
   }
 

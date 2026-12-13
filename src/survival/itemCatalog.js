@@ -272,6 +272,87 @@ export const ITEM_CATALOG = Object.freeze({
     usable: true,
     action: 'rough_shave'
   },
+  lasso: {
+    id: 'lasso',
+    name: 'Hemp Lariat (Lasso)',
+    shortName: 'Lasso',
+    category: ITEM_CATEGORY.TOOL,
+    icon: '🪢',
+    price: 10.0,
+    sellPrice: 5.0,
+    unique: true,
+    size: 1.2,
+    description: 'Braided 40-foot ranch lariat. Press [L] near wild horses or cattle to rope & lead gently — or [K] to hard-yank & trip charging/fleeing cattle!',
+    usable: false
+  },
+  branding_iron: {
+    id: 'branding_iron',
+    name: 'Steel Branding Iron',
+    shortName: 'Branding Iron',
+    category: ITEM_CATEGORY.TOOL,
+    icon: '🔥',
+    price: 12.0,
+    sellPrice: 6.0,
+    unique: true,
+    size: 1.5,
+    description: 'Heat in any campfire or ranch yard and press [E] near roped or calm unbranded cattle to mark them with your brand for stockyard sale.',
+    usable: false
+  },
+  raw_steak: {
+    id: 'raw_steak',
+    name: 'Raw Plains Steak',
+    shortName: 'Raw Steak',
+    category: ITEM_CATEGORY.FOOD,
+    icon: '🥩',
+    price: 4.0,
+    sellPrice: 2.0,
+    shopHidden: true,
+    size: 0.85,
+    description: 'Freshly butchered buffalo or longhorn cut. Best seared over a campfire (+18 Hunger raw, -5 Thirst).',
+    usable: true,
+    cookResult: 'cooked_steak',
+    effects: { hunger: 18, thirst: -5 }
+  },
+  cooked_steak: {
+    id: 'cooked_steak',
+    name: 'Fire-Seared Frontier Steak',
+    shortName: 'Seared Steak',
+    category: ITEM_CATEGORY.FOOD,
+    icon: '🍖',
+    price: 8.5,
+    sellPrice: 4.5,
+    shopHidden: true,
+    size: 0.8,
+    description: 'Hearty campfire-seared plains steak. Restores +68 Hunger, +22 Health, +18 Stamina & +18 Warmth.',
+    usable: true,
+    effects: { hunger: 68, health: 22, stamina: 18, warmth: 18 }
+  },
+  buffalo_pelt: {
+    id: 'buffalo_pelt',
+    name: 'Thick Buffalo Pelt',
+    shortName: 'Buffalo Pelt',
+    category: ITEM_CATEGORY.VALUABLE,
+    icon: '🦬',
+    price: 28.0,
+    sellPrice: 22.0,
+    shopHidden: true,
+    size: 2.8,
+    description: 'Heavy shaggy winter bison robe. Bulky cargo—load into Horse Packs or a Wagon and sell at any General Store Assayer ($22).',
+    usable: false
+  },
+  cattle_hide: {
+    id: 'cattle_hide',
+    name: 'Longhorn Cattle Hide',
+    shortName: 'Cattle Hide',
+    category: ITEM_CATEGORY.VALUABLE,
+    icon: '🐂',
+    price: 18.0,
+    sellPrice: 14.0,
+    shopHidden: true,
+    size: 2.2,
+    description: 'Tough frontier cowhide valued by Eastern tanneries and town outfitters ($14).',
+    usable: false
+  },
 
   // --- Starter Firearms & Ammo (Gunsmith Counter) ---
   revolver_colt: {
@@ -411,6 +492,8 @@ export const SHOP_PROVISIONS_IDS = [
   'laudanum',
   'camp_kit',
   'hunting_knife',
+  'lasso',
+  'branding_iron',
   'gold_pan',
   'sluice_shovel'
 ];
@@ -431,7 +514,9 @@ export const GOLD_ITEM_IDS = [
   'gold_flake',
   'gold_dust',
   'gold_nugget',
-  'motherlode_nugget'
+  'motherlode_nugget',
+  'buffalo_pelt',
+  'cattle_hide'
 ];
 
 export function formatMoney(amount) {

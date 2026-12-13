@@ -30,6 +30,8 @@ import { createPhysicalGearRenderer } from './combat/gearModels.js';
 import { createContractSystem } from './livelihoods/contractSystem.js';
 import { createStableSystem } from './livelihoods/stableSystem.js';
 import { createStableShop } from './ui/stableShop.js';
+import { createHerdWorldSimulation } from './herds/herdWorldSim.js';
+import { HerdHydrator } from './herds/herdHydrator.js';
 
 const container = document.getElementById('app');
 
@@ -195,6 +197,29 @@ const stableSystem = createStableSystem({
   getSupportHeight: sampleSupportY
 });
 const contractSystem = createContractSystem({ npcSim, survivalState, characterRig, npcMemory, stableSystem });
+const herdSim = createHerdWorldSimulation({ npcSim });
+const herdHydrator = new HerdHydrator(scene, herdSim, {
+  onToast: (msg, tone) => survivalState.pushToast(msg, tone === 'success' ? 'good' : (tone || 'info')),
+  onTramplePlayer: (dmg, cause) => {
+    survivalState.applyDamage(dmg, cause, { bleedDelta: 1.5, limpSec: 4.5 });
+    audio.foley.playHurtSound?.();
+  }
+});
+herdHydrator.bindSystems({
+  npcHydrator,
+  stableSystem,
+  survivalState,
+  campfireProvider: () => {
+    const out = npcHydrator.getActiveCampfirePositions ? npcHydrator.getActiveCampfirePositions() : [];
+    const nearFire = campfireSystem.getNearestCampfire(controller.position, 14);
+    if (nearFire) out.push({ x: nearFire.x, z: nearFire.z });
+    return out;
+  }
+});
+npcHydrator.bindHerdSystems(herdSim, herdHydrator);
+combat.setHerdHydrator(herdHydrator);
+contractSystem.bindHerdSystems({ herdSim, herdHydrator, npcHydrator });
+
 const stableShop = createStableShop({
   stableSystem,
   survivalState,
@@ -208,7 +233,17 @@ survivalState.bindNearbyWagonResolver(() =>
     ? controller.activeWagon
     : wagonManager.findNearestPlayerWagon(controller.position, 22)
 );
-hud.bindDialogueSystems({ characterRig, survivalState, combat, npcMemory, contractSystem, wagonManager, stableSystem });
+hud.bindDialogueSystems({
+  characterRig,
+  survivalState,
+  combat,
+  npcMemory,
+  contractSystem,
+  wagonManager,
+  stableSystem,
+  herdSim,
+  herdHydrator
+});
 
 npcHydrator.onNpcFireShot = (shot) => combat.fireNpcShot(shot);
 npcHydrator.onOutlawAlert = (msg) => combatUI.showAlert(msg, 5.0);
@@ -278,6 +313,35 @@ controller.hasLimp = () => survivalState.limpTimer > 0;
 controller.isWeaponArmed = () => combat.isArmed();
 controller.isWeaponAiming = () => combat.isAiming();
 controller.onHorseFollowToast = (msg, tone) => survivalState.pushToast(msg, tone);
+controller.onDroverWhoop = () => {
+  const dirX = Math.sin(controller.horseYaw);
+  const dirZ = Math.cos(controller.horseYaw);
+  const res = herdHydrator.notifyDroverWhoop(controller.horsePosition, dirX, dirZ);
+  audio.foley.playConsumeSound?.('whistle');
+  if (res.movedCattle > 0) {
+    survivalState.pushToast(`"HYAH! GIT ALONG!" — pushed ${res.movedCattle} head forward!`, 'good');
+  } else if (res.spookedHorses > 0) {
+    survivalState.pushToast('Your whoop startled nearby wild horses!', 'warn');
+  } else {
+    survivalState.pushToast('"HYAH!" (Drover\'s Whoop — ride near cattle to push the herd forward.)', 'info');
+  }
+};
+controller.onToggleLasso = () => {
+  camera.getWorldDirection(_playerLookDir);
+  herdHydrator.toggleLasso(controller.position, _playerLookDir, survivalState);
+};
+controller.onYankLasso = () => {
+  herdHydrator.yankLasso();
+};
+controller.onToggleCrewBar = () => {
+  hud.toggleCrewBar();
+};
+controller.onTryWildHorseTame = () => {
+  const res = herdHydrator.tryStartWildHorseTame(controller.position);
+  return Boolean(res?.ok || res?.active);
+};
+controller.isBreakInActive = () => Boolean(herdHydrator.breakIn);
+controller.onBreakInSpace = () => herdHydrator.handleBreakInSpace();
 controller.getCaravanToFollow = () => {
   const activeId = contractSystem.getActiveCaravanGroupId();
   if (activeId !== -1) {
@@ -309,6 +373,31 @@ controller.getExtraInteractionPrompt = () => {
       text: `Livery & Stables — ${nearStable.settlementName} (${nearStable.horses.length} horses, ${nearStable.wagons.length} wagons)`,
       onTrigger: () => stableShop.open(nearStable.settlementId)
     };
+  }
+  // 0b. Nearby Harvestable Carcass, Wild Horse Taming, or Unbranded Cattle Branding!
+  const nearAnimal = herdHydrator.getNearestInteractableAnimal(controller.position, 4.8);
+  if (nearAnimal) {
+    if (nearAnimal.kind === 'harvest_animal') {
+      return {
+        key: 'E',
+        text: nearAnimal.label.replace(/^\[E\]\s*/, ''),
+        onTrigger: () => herdHydrator.harvestDeadAnimal(nearAnimal.entity, survivalState)
+      };
+    }
+    if (nearAnimal.kind === 'tame_wild_horse') {
+      return {
+        key: 'T',
+        text: nearAnimal.label.replace(/^\[T\]\s*/, '') + ' (Press [T] to Break In · [L] Lasso first to calm)',
+        onTrigger: () => herdHydrator.tryStartWildHorseTame(controller.position)
+      };
+    }
+    if (nearAnimal.kind === 'brand_cattle') {
+      return {
+        key: 'E',
+        text: nearAnimal.label.replace(/^\[E\]\s*/, '') + ' (Near campfire or ranch pen)',
+        onTrigger: () => herdHydrator.brandNearbyCattle(controller.position, survivalState)
+      };
+    }
   }
   // 1. Nearby Campfire -> Cook & Rest
   const fire = campfireSystem.getNearestCampfire(controller.position, 3.6);
@@ -377,6 +466,7 @@ window.addEventListener('resize', () => {
 const clock = new THREE.Clock();
 let elapsed = 0;
 const _playerLookDir = new THREE.Vector3();
+const _playerHandTmp = new THREE.Vector3();
 
 function animate() {
   requestAnimationFrame(animate);
@@ -426,6 +516,7 @@ function animate() {
   worldFeatures.update(controller.position);
   const prevSimDays = npcSim.simDays;
   npcSim.update(dt, lighting.paused ? 0 : lighting.cycleSpeed);
+  herdSim.update(dt, lighting.paused ? 0 : lighting.cycleSpeed);
   const simDaysDelta = Math.max(0, npcSim.simDays - prevSimDays);
   survivalState.update(dt, { controller, lighting, characterRig, animatedFlames });
   contractSystem.update(dt, controller.position);
@@ -444,6 +535,15 @@ function animate() {
     playerWeaponAiming: combat.isAiming(),
     playerLookDir: _playerLookDir,
     activeCaravanGroupId: contractSystem.getActiveCaravanGroupId()
+  });
+  const handPosForLasso = characterRig.getRightHandWorldPosition ? characterRig.getRightHandWorldPosition(_playerHandTmp) : null;
+  herdHydrator.update(dt, {
+    playerPos: controller.isMounted ? controller.horsePosition : controller.position,
+    playerSpeed: pSpeed,
+    playerHeadingYaw: pYaw,
+    playerIsMounted: controller.isMounted,
+    playerHandPos: handPosForLasso,
+    cowboyRiders: npcHydrator.getCowboyRiderPositions()
   });
   lighting.update(dt, camera.position);
   water.update(elapsed, camera.position);

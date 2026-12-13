@@ -637,6 +637,31 @@ export function createSurvivalUI({
 
     const cookGrid = el('div', 'frontier-item-grid');
 
+    // Sear Fresh Plains Steak (Buffalo / Longhorn)
+    const rawSteak = survivalState.getItemCount('raw_steak');
+    const steakCard = el('div', 'frontier-item-card');
+    steakCard.append(
+      el('div', 'frontier-item-name', '🥩 Sear Plains Steak'),
+      el('div', 'frontier-item-desc', 'Sear fresh Buffalo or Longhorn Steak over the coals (+68 Hunger, +18 Health, +18 Warmth).')
+    );
+    const steakFoot = el('div', 'frontier-item-foot');
+    steakFoot.appendChild(el('span', 'frontier-item-owned', `Raw Steak: ${rawSteak}`));
+    const steakBtn = el('button', 'frontier-buy-btn', rawSteak > 0 ? 'Cook 1 Steak' : 'Hunt Buffalo/Cattle');
+    steakBtn.type = 'button';
+    steakBtn.disabled = rawSteak <= 0;
+    steakBtn.addEventListener('click', () => {
+      if (survivalState.removeItem('raw_steak', 1)) {
+        survivalState.addItem('cooked_steak', 1);
+        audio?.foley?.playConsumeSound?.('campfire');
+        showToast('Seared juicy Plains Steak over the campfire!', 'warm');
+        refreshHotbar();
+        renderCampfire();
+      }
+    });
+    steakFoot.appendChild(steakBtn);
+    steakCard.appendChild(steakFoot);
+    cookGrid.appendChild(steakCard);
+
     // Cook Raw Salted Pork
     const rawPork = survivalState.getItemCount('salted_pork');
     const porkCard = el('div', 'frontier-item-card');

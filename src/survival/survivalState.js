@@ -154,6 +154,11 @@ export class SurvivalState {
     this.campfiresLit = 0;
     this.settlementsVisited = new Set(['Port Merrick']);
 
+    // Drover & Rancher Reputation (affects cowboy hiring pay, loyalty & oversized-herd complaints!)
+    this.droverPrestige = 10; // -100 .. 100
+    this.headDeliveredTotal = 0;
+    this.wildHorsesTamed = 0;
+
     this._lastPosX = null;
     this._lastPosZ = null;
     this._listeners = new Set();

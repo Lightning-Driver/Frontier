@@ -104,10 +104,13 @@ export class PlayerController {
     this.gaitCruiseIndex = 0;
     this._lookYawOffset = 0;
 
-    // Horse-Wagon Hitching & Seating state
+    // Horse-Wagon Hitching, Town Hitching Posts & Seating state
     this.horseRef = { rig: horseRig };
     this.horseHitchedToWagon = null;
     this.horseHitchSlot = -1;
+    this.horseHitchedToPost = null;
+    this._horseIdleSec = 0;
+    this._horseGrazingAmt = 0;
     this.activeWagon = null;
     this.wagonSeat = null; // 'driver' | 'passenger' | null
 
@@ -178,6 +181,13 @@ export class PlayerController {
     this.onOpenWantedBoard = null;
     this.queryStealableAsset = null;
     this.onStealAsset = null;
+    this.onDroverWhoop = null;
+    this.onToggleLasso = null;
+    this.onYankLasso = null;
+    this.onToggleCrewBar = null;
+    this.onTryWildHorseTame = null;
+    this.onBreakInSpace = null;
+    this.isBreakInActive = null;
     this.onInteractNpc = null;
     this.onHitboxDebugChange = null;
     this.onFallImpact = null;
@@ -562,8 +572,59 @@ export class PlayerController {
     return d <= 3.8;
   }
 
+  getNearbyHitchingPost(refPos = this.position, maxDist = 4.2) {
+    if (!refPos || !Array.isArray(this.interactables)) return null;
+    let best = null;
+    let bestD = maxDist;
+    for (let i = 0; i < this.interactables.length; i++) {
+      const it = this.interactables[i];
+      if (!it || it.type !== 'hitching_post') continue;
+      const d = Math.hypot(refPos.x - it.x, refPos.z - it.z);
+      if (d < bestD) {
+        bestD = d;
+        best = it;
+      }
+    }
+    return best;
+  }
+
+  hitchHorseToPost(post) {
+    if (!post || !this.horseRig) return false;
+    if (this.isMounted) this.dismountHorse();
+    if (this.isLeadingHorse) this.stopLeadingHorse();
+    this.horseCalling = false;
+    this.horseFollowCaravan = false;
+    this.horseHitchedToPost = post;
+    // Park horse neatly facing the wooden rail (~1.65m out from post center)
+    const dx = this.horsePosition.x - post.x;
+    const dz = this.horsePosition.z - post.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const parkX = post.x + (dx / len) * 1.65;
+    const parkZ = post.z + (dz / len) * 1.65;
+    const parkY = this._getSupportHeight(parkX, parkZ, post.y + 0.5);
+    this.horsePosition.set(parkX, parkY, parkZ);
+    this.horseYaw = Math.atan2(post.x - parkX, post.z - parkZ);
+    this._horseSpeed = 0;
+    this.leadRope.mesh.visible = true;
+    const hName = this.horseRig.traits?.name || 'Horse';
+    this.onHorseFollowToast?.(`Tied ${hName} to ${post.title || 'the hitching post'}.`, 'good');
+    return true;
+  }
+
+  unhitchHorseFromPost(beginLeading = false) {
+    if (!this.horseHitchedToPost) return false;
+    this.horseHitchedToPost = null;
+    this.leadRope.mesh.visible = false;
+    if (beginLeading && !this.isMounted && !this.activeWagon) {
+      this.isLeadingHorse = true;
+      this.leadRope.mesh.visible = true;
+    }
+    return true;
+  }
+
   startLeadingHorse() {
     if (!this.canLeadHorse()) return false;
+    if (this.horseHitchedToPost) this.unhitchHorseFromPost(false);
     this.isLeadingHorse = true;
     this.horseCalling = false;
     this.leadRope.mesh.visible = true;
@@ -700,6 +761,7 @@ export class PlayerController {
 
   mountHorse() {
     if (!this.canMountHorse()) return false;
+    if (this.horseHitchedToPost) this.unhitchHorseFromPost(false);
     if (this.isLeadingHorse) this.stopLeadingHorse();
     this.isMounted = true;
     this.horseCalling = false;
@@ -744,6 +806,7 @@ export class PlayerController {
 
   whistleHorse() {
     if (!this.horseRig || this.isMounted || this.activeWagon || this.isLeadingHorse || this.horseHitchedToWagon || this.devMode || this.isInPortraitMode()) return;
+    if (this.horseHitchedToPost) this.unhitchHorseFromPost(false);
     const dist = Math.hypot(this.position.x - this.horsePosition.x, this.position.z - this.horsePosition.z);
     if (dist <= 3.5) return;
     // If horse was left very far away (e.g. across the 40 km world), bring it within earshot behind player
@@ -809,16 +872,25 @@ export class PlayerController {
       const gait = getHorseGaitByIndex(this._getEffectiveGaitIndex(4));
       const stamPct = Math.round((this.horseStamina / Math.max(1, this.horseMaxStamina)) * 100);
       const exhaustTag = this._horseExhausted ? ' [Winded]' : '';
+      const nearPost = this.getNearbyHitchingPost(this.horsePosition, 4.4);
+      const hitchTag = nearPost ? ' · [R] Tie to Hitching Post' : '';
       const followTag = this.getCaravanToFollow?.() ? ` · [Y] Follow Caravan: ${this.horseFollowCaravan ? 'ON' : 'OFF'}` : '';
       return {
         key: 'E/Q',
-        text: `${hName} · ${gait.label} · Stamina ${stamPct}%${exhaustTag}${followTag} · [E] Faster [Q] Slower [T] Dismount`
+        text: `${hName} · ${gait.label} · Stamina ${stamPct}%${exhaustTag}${hitchTag}${followTag} · [G] Whoop · [L] Lasso · [Z] Crew · [T] Dismount`
       };
     }
 
     // 3. On Foot — Leading Horse
     if (this.isLeadingHorse && this.horseRig) {
       const hName = this.horseRig.traits.name || 'Horse';
+      const nearPost = this.getNearbyHitchingPost(this.position, 4.4);
+      if (nearPost) {
+        return {
+          key: 'T',
+          text: `Tie ${hName} to ${nearPost.title || 'Hitching Post'} · [R] Stop Leading`
+        };
+      }
       const nearWagon = this.wagonManager?.queryNearbyWagonInteraction(this.position, {
         isLeadingHorse: true,
         playerHorseRef: this.horseRef
@@ -830,7 +902,7 @@ export class PlayerController {
           text: `Hitch ${hName} to ${w.spec.name} (${w.getHitchedCount()}/${w.spec.requiredHorses}) · [R] Stop Leading`
         };
       }
-      return { key: 'R', text: `Leading ${hName} — Walk to a wagon's shafts & press [T] to hitch · [R] Stop Leading` };
+      return { key: 'R', text: `Leading ${hName} — Walk to a hitching post or wagon shafts & press [T] · [R] Stop Leading` };
     }
 
     // 4. Outfitter Wardrobe, General Store, Barber Parlor & Wanted Notice Board
@@ -920,11 +992,14 @@ export class PlayerController {
       }
     }
 
-    // 6. Nearby Unhitched Horse (Mount or Lead)
+    // 6. Nearby Horse (Mount, Lead, or Untie from Hitching Post)
     if (!this.horseRig) return null;
     const hName = this.horseRig.traits.name || 'Horse';
     const dist = Math.hypot(this.position.x - this.horsePosition.x, this.position.z - this.horsePosition.z);
     if (!this.horseHitchedToWagon && dist <= 3.5) {
+      if (this.horseHitchedToPost) {
+        return { key: 'T', text: `Untie & Mount ${hName} · [R] Untie & Lead ${hName}` };
+      }
       return { key: 'T', text: `Mount ${hName} · [R] Lead ${hName}` };
     }
     if (!this.horseHitchedToWagon && dist > 14 && !this.horseCalling) {
@@ -1020,6 +1095,12 @@ export class PlayerController {
 
       this.keys.add(e.code);
 
+      if (e.code === 'Space' && !e.repeat && this.isBreakInActive?.()) {
+        e.preventDefault();
+        this.onBreakInSpace?.();
+        return;
+      }
+
       if (e.code === 'KeyF' || e.code === 'F2') {
         e.preventDefault();
         this.setDevMode(!this.devMode);
@@ -1081,14 +1162,21 @@ export class PlayerController {
         } else if (this.activeWagon) {
           this.exitWagon();
         } else if (this.isLeadingHorse) {
-          const nearWagon = this.wagonManager?.queryNearbyWagonInteraction(this.position, {
-            isLeadingHorse: true,
-            playerHorseRef: this.horseRef
-          });
-          if (nearWagon && nearWagon.zone === 'hitch') {
-            this.hitchHorseToWagon(nearWagon.wagon);
+          const nearPost = this.getNearbyHitchingPost(this.position, 4.4);
+          if (nearPost) {
+            this.hitchHorseToPost(nearPost);
+          } else {
+            const nearWagon = this.wagonManager?.queryNearbyWagonInteraction(this.position, {
+              isLeadingHorse: true,
+              playerHorseRef: this.horseRef
+            });
+            if (nearWagon && nearWagon.zone === 'hitch') {
+              this.hitchHorseToWagon(nearWagon.wagon);
+            }
           }
         } else {
+          const tamedStarted = this.onTryWildHorseTame?.();
+          if (tamedStarted) return;
           const stealable = this.queryStealableAsset?.(this.position);
           if (stealable) {
             this.onStealAsset?.(stealable);
@@ -1126,21 +1214,38 @@ export class PlayerController {
         }
       } else if (e.code === 'KeyR' && !this.devMode && !e.repeat) {
         if (this.isWeaponArmed?.()) return;
-        if (this.isLeadingHorse) {
+        if (this.isMounted) {
+          const nearPost = this.getNearbyHitchingPost(this.horsePosition, 4.4);
+          if (nearPost) {
+            this.hitchHorseToPost(nearPost);
+          }
+        } else if (this.isLeadingHorse) {
           this.stopLeadingHorse();
-        } else if (!this.isMounted && !this.activeWagon) {
+        } else if (!this.activeWagon) {
           const nearWagon = this.wagonManager?.queryNearbyWagonInteraction(this.position, {
             isLeadingHorse: false,
             playerHorseRef: this.horseRef
           });
           if (nearWagon && nearWagon.hasPlayerHorseHitched) {
             this.unhitchHorseFromWagon(true);
+          } else if (this.horseHitchedToPost && Math.hypot(this.position.x - this.horsePosition.x, this.position.z - this.horsePosition.z) <= 3.8) {
+            this.unhitchHorseFromPost(true);
           } else if (this.canLeadHorse()) {
             this.startLeadingHorse();
           }
         }
-      } else if (e.code === 'KeyG' && !this.devMode) {
-        this.whistleHorse();
+      } else if (e.code === 'KeyG' && !this.devMode && !e.repeat) {
+        if (this.isMounted) {
+          this.onDroverWhoop?.();
+        } else {
+          this.whistleHorse();
+        }
+      } else if (e.code === 'KeyL' && !this.devMode && !e.repeat) {
+        this.onToggleLasso?.();
+      } else if (e.code === 'KeyK' && !this.devMode && !e.repeat) {
+        this.onYankLasso?.();
+      } else if (e.code === 'KeyZ' && !this.devMode && !e.repeat) {
+        this.onToggleCrewBar?.();
       } else if (e.code === 'KeyY' && !this.devMode && !e.repeat) {
         const grp = this.getCaravanToFollow?.();
         if (!this.horseFollowCaravan && !grp) {
@@ -1357,12 +1462,21 @@ export class PlayerController {
 
     // Update horse rig animation FIRST so riderAnchor & bridleAnchor world positions reflect exact gait bob!
     if (this.horseRig) {
+      if (!this.isMounted && !this.activeWagon && !this.isLeadingHorse && !this.horseCalling && !this.horseHitchedToWagon && !this.horseHitchedToPost && Math.abs(this._horseSpeed) < 0.12) {
+        this._horseIdleSec += clampedDt;
+      } else {
+        this._horseIdleSec = 0;
+      }
+      const targetGraze = this._horseIdleSec > 4.2 ? 0.88 : 0;
+      this._horseGrazingAmt = THREE.MathUtils.lerp(this._horseGrazingAmt, targetGraze, Math.min(1, clampedDt * 1.6));
+
       this._syncHorseTransform();
       this._horseGaitPhase = this.horseRig.update(clampedDt, {
         speed: this._horseSpeed,
         turnVel: this._horseTurnVel,
         grounded: this._horseGrounded,
         verticalVel: this._horseVelY,
+        grazing: this._horseGrazingAmt,
         isCreator: false
       });
     }
@@ -1385,11 +1499,16 @@ export class PlayerController {
       isCreator: false
     });
 
-    // Update dynamic lead rope mesh between player's right hand and horse's bridle!
+    // Update dynamic lead rope mesh (either player hand -> bridle while leading, OR hitching post rail -> bridle!)
     if (this.isLeadingHorse && this.characterRig && this.horseRig) {
       const handPos = this.characterRig.getRightHandWorldPosition(this._tmpVecE);
       const bridlePos = this.horseRig.getBridleAnchorWorldPosition(this._tmpVecF);
       this.leadRope.setEndpoints(handPos, bridlePos, 0.24);
+    } else if (this.horseHitchedToPost && this.horseRig) {
+      const post = this.horseHitchedToPost;
+      const railPos = this._tmpVecE.set(post.x, post.railY ?? (post.y + 1.02), post.z);
+      const bridlePos = this.horseRig.getBridleAnchorWorldPosition(this._tmpVecF);
+      this.leadRope.setEndpoints(railPos, bridlePos, 0.22);
     } else {
       this.leadRope.mesh.visible = false;
     }

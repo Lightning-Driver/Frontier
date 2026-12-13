@@ -508,7 +508,7 @@ export function addCoveredWagon(parent, mats, x, y, z, rotY = 0, { colliders = n
   addWorldCollider(colliders, g, 0, 1.4, 0, 2.35, 2.8, 4.3);
 }
 
-export function addHitchingPost(parent, mats, x, y, z, rotY = 0, { colliders = null } = {}) {
+export function addHitchingPost(parent, mats, x, y, z, rotY = 0, { colliders = null, interactables = null, title = 'Hitching Post' } = {}) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
   g.rotation.y = rotY;
@@ -518,6 +518,19 @@ export function addHitchingPost(parent, mats, x, y, z, rotY = 0, { colliders = n
   addBox(g, 0.12, 1.15, 0.12, mats.woodDark, 1.2, 0.55, 0);
   addBox(g, 2.7, 0.1, 0.1, mats.woodWeathered, 0, 1.02, 0);
   addWorldCollider(colliders, g, 0, 0.55, 0, 2.7, 1.1, 0.22);
+
+  if (Array.isArray(interactables)) {
+    interactables.push({
+      type: 'hitching_post',
+      title,
+      x,
+      y,
+      z,
+      railY: y + 1.02,
+      rotY,
+      radius: 4.2
+    });
+  }
 }
 
 export function addCampfire(parent, mats, lighting, x, y, z) {

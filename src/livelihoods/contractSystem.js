@@ -38,6 +38,15 @@ export class ContractSystem {
     this._nextContractId = 1;
     this._strayTimer = 0;
     this._listeners = new Set();
+    this.herdSim = null;
+    this.herdHydrator = null;
+    this.npcHydrator = null;
+  }
+
+  bindHerdSystems({ herdSim = null, herdHydrator = null, npcHydrator = null } = {}) {
+    if (herdSim) this.herdSim = herdSim;
+    if (herdHydrator) this.herdHydrator = herdHydrator;
+    if (npcHydrator) this.npcHydrator = npcHydrator;
   }
 
   onChange(fn) {
@@ -308,6 +317,106 @@ export class ContractSystem {
   }
 
   /**
+   * Starts a Frontier Cattle Drive Contract (Trail Boss leading branded Longhorns across open plains
+   * to Redwater Junction Stockyards, with mid-drive Outlaw Rustler ambush risk!).
+   */
+  startCattleDriveContract({ originId = 'broken_spur_ranch', destId = 'redwater_junction', headCount = 7 } = {}) {
+    if (!this.herdSim || !this.survivalState) {
+      return { ok: false, reason: 'Herd system unavailable.' };
+    }
+    if (this.activeContract && this.activeContract.status === 'active') {
+      return { ok: false, reason: `Finish your current contract (${this.activeContract.title}) first.` };
+    }
+    const settlements = this.npcSim?.macroWorld?.settlements || [];
+    const origin = settlements.find((s) => s.id === originId) || settlements.find((s) => s.id === 'broken_spur_ranch');
+    const dest = settlements.find((s) => s.id === destId) || settlements.find((s) => s.id === 'redwater_junction');
+    if (!origin || !dest) return { ok: false, reason: 'No stockyard route found.' };
+
+    const spawnX = origin.x - 18;
+    const spawnZ = origin.z - 22;
+    this.herdSim.assembleContractHerd(spawnX, spawnZ, headCount, 'player');
+    this.herdHydrator?.forceHydrateHerd?.('player_herd');
+    const totalDist = Math.max(800, Math.hypot(dest.x - origin.x, dest.z - origin.z));
+
+    const contract = {
+      id: this._nextContractId++,
+      type: 'cattle_drive',
+      role: 'trail_boss',
+      roleLabel: 'Cattle Drive (Trail Boss)',
+      title: `Drive ${headCount} Head → ${dest.name}`,
+      groupId: -1,
+      originName: origin.name,
+      destId: dest.id,
+      destName: dest.name,
+      destX: dest.x,
+      destZ: dest.z,
+      startHeadCount: headCount,
+      totalDist,
+      ambushTriggered: false,
+      ambushTriggerDist: totalDist * (0.42 + Math.random() * 0.22),
+      rewardCash: headCount * 28,
+      loanedWeaponId: null,
+      status: 'active'
+    };
+
+    this.activeContract = contract;
+    this.herdSim.leaderMode = 'player';
+    this.survivalState.pushToast(
+      `Cattle Drive started! ${headCount} Longhorns assembled outside ${origin.name}. Push behind to drive, [G] Whoop, [Z] Crew Orders!`,
+      'good'
+    );
+    this._emit();
+    return { ok: true, contract };
+  }
+
+  /**
+   * Signs the player on as a Hired Hand flanking an existing NPC Cowboy Cattle Drive!
+   */
+  joinNpcCattleDrive(group) {
+    if (!group || !this.herdSim || !this.survivalState) return { ok: false };
+    if (this.activeContract && this.activeContract.status === 'active') {
+      return { ok: false, reason: `Finish your current contract (${this.activeContract.title}) first.` };
+    }
+    const prestige = this.survivalState.droverPrestige ?? 10;
+    const pay = prestige >= 50 ? 38 : prestige >= 25 ? 30 : 24;
+    const contract = {
+      id: this._nextContractId++,
+      type: 'npc_cattle_drive',
+      role: 'hired_hand',
+      roleLabel: 'Hired Cowboy Flanker',
+      title: `Ride Flank · ${group.name}`,
+      groupId: group.id,
+      originName: group.name,
+      destName: group.name,
+      destX: group.x,
+      destZ: group.z,
+      escortTime: 0,
+      escortTargetTime: 75, // Escort cleanly for ~75s on the plains to earn trail wages
+      ambushTriggered: false,
+      rewardCash: pay,
+      loanedWeaponId: null,
+      status: 'active'
+    };
+    this.activeContract = contract;
+    this.herdSim.leaderMode = 'npc';
+    this.herdSim.joinedNpcDriveGroupId = group.id;
+    this.survivalState.pushToast(
+      `Signed on as a Hired Hand with ${group.name}! Keep pace on the flanks & guard against rustlers ($${pay}).`,
+      'good'
+    );
+    this._emit();
+    return { ok: true, contract };
+  }
+
+  leaveNpcCattleDrive() {
+    if (this.activeContract?.type === 'npc_cattle_drive') {
+      this.herdSim.joinedNpcDriveGroupId = null;
+      this.herdSim.leaderMode = 'player';
+      this._desertActiveContract('Left the NPC cattle drive early.');
+    }
+  }
+
+  /**
    * Finds a nearby neighboring settlement for a quick beginner courier job.
    */
   pickCourierDestination(originId) {
@@ -329,6 +438,76 @@ export class ContractSystem {
   update(dt, playerPos) {
     const c = this.activeContract;
     if (!c || c.status !== 'active' || !playerPos) return;
+
+    if (c.type === 'cattle_drive') {
+      const distDest = Math.hypot(playerPos.x - c.destX, playerPos.z - c.destZ);
+      const liveHead = this.herdSim?.getPlayerHerdCount?.() ?? 0;
+
+      // Mid-drive Outlaw Rustler Ambush! (Spooks cattle & tests Trail Boss + hired cowboys!)
+      if (!c.ambushTriggered && distDest <= c.ambushTriggerDist && distDest > 360 && this.npcHydrator) {
+        c.ambushTriggered = true;
+        const dirX = (c.destX - playerPos.x) / Math.max(1, distDest);
+        const dirZ = (c.destZ - playerPos.z) / Math.max(1, distDest);
+        this.npcHydrator.spawnOutlawAmbushNear(playerPos, dirX, dirZ);
+        this.herdHydrator?.notifyGunshot?.(
+          { x: playerPos.x + dirX * 26, y: playerPos.y, z: playerPos.z + dirZ * 26 },
+          0.95
+        );
+        this.survivalState.pushToast('⚠ CATTLE RUSTLERS AMBUSH! Defend your herd & watch for stampeding strays!', 'danger');
+      }
+
+      if (liveHead <= 0) {
+        this._desertActiveContract('All contract cattle were lost on the plains.');
+        return;
+      }
+
+      if (distDest <= 230) {
+        const nearHead = this.herdHydrator?.getHydratedPlayerCattleNear?.(c.destX, c.destZ, 260) ?? liveHead;
+        if (nearHead > 0) {
+          const sold = this.herdSim?.sellPlayerHerdAt?.(c.destId, this.survivalState, nearHead);
+          const zeroLossBonus = nearHead >= c.startHeadCount ? 25 : 0;
+          if (zeroLossBonus > 0) {
+            this.survivalState.addCash(zeroLossBonus);
+            this.survivalState.droverPrestige = Math.min(100, (this.survivalState.droverPrestige || 10) + 6);
+          }
+          c.rewardCash = 0; // Payout already applied by sellPlayerHerdAt + bonus
+          const payTotal = (sold?.payout || 0) + zeroLossBonus;
+          this._completeActiveContract(
+            `Delivered ${nearHead}/${c.startHeadCount} Longhorns to ${c.destName}! Earned $${payTotal}${zeroLossBonus ? ' (incl. $25 Zero-Loss Bonus!)' : ''}.`
+          );
+        }
+      }
+      return;
+    }
+
+    if (c.type === 'npc_cattle_drive') {
+      const grp = this.npcSim?.groups?.find((g) => g.id === c.groupId);
+      if (!grp) {
+        this.herdSim.joinedNpcDriveGroupId = null;
+        this.herdSim.leaderMode = 'player';
+        this._completeActiveContract(`Finished your shift with ${c.originName}! Earned $${c.rewardCash}.`);
+        return;
+      }
+      c.destX = grp.x;
+      c.destZ = grp.z;
+      const dGrp = Math.hypot(playerPos.x - grp.x, playerPos.z - grp.z);
+      if (dGrp <= 115) {
+        c.escortTime += dt;
+        if (!c.ambushTriggered && c.escortTime >= 35 && this.npcHydrator) {
+          c.ambushTriggered = true;
+          this.npcHydrator.spawnOutlawAmbushNear(playerPos, grp.dirX || -1, grp.dirZ || 0);
+          this.herdHydrator?.notifyGunshot?.(playerPos, 0.85);
+          this.survivalState.pushToast('⚠ Rustlers hitting the cattle drive — help the cowboys fight them off!', 'danger');
+        }
+        if (c.escortTime >= c.escortTargetTime) {
+          this.herdSim.joinedNpcDriveGroupId = null;
+          this.herdSim.leaderMode = 'player';
+          this.survivalState.droverPrestige = Math.min(100, (this.survivalState.droverPrestige || 10) + 8);
+          this._completeActiveContract(`Completed your flank shift with ${grp.name}! Paid $${c.rewardCash} (+8 Drover Prestige).`);
+        }
+      }
+      return;
+    }
 
     if (c.type === 'courier') {
       const distDest = Math.hypot(playerPos.x - c.destX, playerPos.z - c.destZ);

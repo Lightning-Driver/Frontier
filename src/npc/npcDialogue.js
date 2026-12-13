@@ -244,6 +244,8 @@ export function buildDialogueContext({
   const ctx = {
     ent,
     npc,
+    npcSim,
+    herdSim: npcSim?.herdSim || null,
     settlementId,
     groupId,
     simDays,
@@ -1228,6 +1230,107 @@ function buildChoices(ctx, session) {
     }
   }
 
+  // --- A2b. Player's Own Hired Cowboy Crew (Leadership & Prestige-Aware Dialogue!) ---
+  if (ctx.ent?.mode === 'player_crew' && ctx.herdSim) {
+    choices.push({
+      id: 'crew_flank',
+      label: '"Ride flank and keep the bunch moving."',
+      tag: 'Order · Flank',
+      tone: 'good'
+    });
+    choices.push({
+      id: 'crew_stay',
+      label: '"Circle \'em right here and let \'em graze."',
+      tag: 'Order · Stay',
+      tone: 'neutral'
+    });
+    choices.push({
+      id: 'crew_dismiss',
+      label: '"We\'re square—you can ride on back to town."',
+      tag: 'Dismiss Hand',
+      tone: 'warn'
+    });
+    choices.push({
+      id: 'leave',
+      label: '"Keep your eyes sharp for strays and rustlers."',
+      tag: 'Leave',
+      tone: 'muted'
+    });
+    return choices.slice(0, 4);
+  }
+
+  // --- A2c. NPC Cowboy Cattle Drive (Sign On as Hired Hand under their Trail Boss!) ---
+  if (ctx.ent?.group?.kind === GROUP_KIND.COWBOYS && ctx.herdSim) {
+    const grp = ctx.ent.group;
+    const isJoined = ctx.herdSim.joinedNpcDriveGroupId === grp.id;
+    const prestige = player.droverPrestige ?? 10;
+    const payEst = prestige >= 50 ? 38 : prestige >= 25 ? 30 : 24;
+    if (!isJoined) {
+      choices.push({
+        id: 'join_cattle_drive',
+        label: prestige >= 50
+          ? `"Need an experienced hand on the wing for this drive? (~$${payEst})"`
+          : `"Looking for an extra rider to flank your herd? (~$${payEst})"`,
+        tag: `Ride Flank · $${payEst}`,
+        tone: 'good'
+      });
+    } else {
+      choices.push({
+        id: 'leave_cattle_drive',
+        label: '"I\'m splitting off from your drive here."',
+        tag: 'Leave Drive',
+        tone: 'warn'
+      });
+    }
+  }
+
+  // --- A2d. Ranch / Stockyard Cattle Drive Contracts & Selling Your Branded Herd ---
+  if (
+    !ctx.ent?.group &&
+    ctx.herdSim &&
+    (ctx.settlementId === 'broken_spur_ranch' || ctx.settlementId === 'prairie_crossing' || ctx.settlementId === 'redwater_junction')
+  ) {
+    const pCount = ctx.herdSim.getPlayerHerdCount();
+    if (pCount > 0 && !askedNow.has('sell_player_herd')) {
+      choices.push({
+        id: 'sell_player_herd',
+        label: `"Ready to tally and sell my ${pCount} branded Longhorns at the stockyard pens."`,
+        tag: `Sell ${pCount} Head`,
+        tone: 'good'
+      });
+    }
+    if (
+      (ctx.settlementId === 'broken_spur_ranch' || ctx.settlementId === 'prairie_crossing') &&
+      (npc.job === NPC_JOB.COWBOY || npc.job === NPC_JOB.MERCHANT || npc.job === NPC_JOB.STABLEHAND || npc.job === NPC_JOB.BARTENDER) &&
+      !askedNow.has('accept_cattle_drive') &&
+      choices.length < 2
+    ) {
+      choices.push({
+        id: 'accept_cattle_drive',
+        label: '"Got a cattle drive contract heading up the plains to Redwater Stockyards?"',
+        tag: 'Cattle Drive · Big Pay',
+        tone: 'good'
+      });
+    }
+  }
+
+  // --- A2e. Hire ANY Free NPC as a Cowboy (Town OR Trail, unless holding a shop/official/gang job!) ---
+  if (ctx.herdSim && !askedNow.has('hire_cowboy') && choices.length < 3) {
+    const hireInfo = ctx.herdSim.canHireNpcAsCowboy(npc.id, { droverPrestige: player.droverPrestige ?? 10 });
+    if (hireInfo.ok) {
+      const canAfford = player.cash >= hireInfo.wage;
+      const toughLabel = hireInfo.nerve >= 68 ? 'Tough' : hireInfo.nerve >= 46 ? 'Steady' : 'Green';
+      choices.push({
+        id: 'hire_cowboy',
+        label: `"Looking for riding work? I'll pay $${hireInfo.wage} to ride flank on my cattle outfit."`,
+        tag: `Hire Cowboy · -$${hireInfo.wage} (${toughLabel})`,
+        tone: 'good',
+        disabled: !canAfford,
+        disabledReason: !canAfford ? `Need $${hireInfo.wage}` : ''
+      });
+    }
+  }
+
   // --- A3. Beginner Town Courier Dispatch & Merchant Freight Haul (with Wagon Downpayment option!) ---
   if (
     !ctx.ent?.group &&
@@ -1871,6 +1974,92 @@ export function selectNpcDialogueChoice(session, choiceIndex, {
       speech = `Fair enough—here's $14 upfront so you can rent a wagon at our Livery Stables. I'll take the $14 out of your final pay when the freight reaches town. Don't run off with my coin!`;
       outcomeText = 'Received $14 Wagon Rental Advance · Freight accepted';
       outcomeTone = 'good';
+      break;
+    }
+
+    case 'hire_cowboy': {
+      effects.hireCowboyNpcId = ctx.npc.id;
+      const prestige = ctx.player.droverPrestige ?? 10;
+      memoryStore.adjustTrust(ctx.npc.id, 12, ent.profile);
+      if (prestige >= 55) {
+        speech = `"Heard your name along the plains, Boss—folks say you run a tight herd. Saddle's ready whenever you give the call ([Z] Crew Orders)."`;
+      } else if (prestige < 15) {
+        speech = `"Coin's good enough for me, greenhorn—just don't pile fifty wild horns on two riders and expect miracles. Give the word with [Z] whenever you want me moving."`;
+      } else {
+        speech = `"Deal. I'll fetch my horse and ride your wing. Call out orders anytime with [Z]—or point me right at a stray."`;
+      }
+      outcomeText = `${ctx.npc.fullName} hired to your cowboy crew!`;
+      outcomeTone = 'good';
+      ended = true;
+      break;
+    }
+
+    case 'crew_flank': {
+      effects.crewIndividualOrder = { npcId: ctx.npc.id, order: 'flank' };
+      speech = `"Got it, Boss—falling out to the flank and keeping the bunch lined out."`;
+      outcomeText = `${ctx.npc.firstName} riding flank`;
+      outcomeTone = 'good';
+      ended = true;
+      break;
+    }
+
+    case 'crew_stay': {
+      effects.crewIndividualOrder = { npcId: ctx.npc.id, order: 'stay', x: ent.x, z: ent.z };
+      speech = `"Easy does it—I'll ride a slow circle here and let 'em graze."`;
+      outcomeText = `${ctx.npc.firstName} circling & holding herd`;
+      outcomeTone = 'neutral';
+      ended = true;
+      break;
+    }
+
+    case 'crew_dismiss': {
+      effects.dismissCowboyNpcId = ctx.npc.id;
+      speech = `"Fair enough—appreciate the honest trail work. See you back in town."`;
+      outcomeText = `Dismissed ${ctx.npc.fullName}`;
+      outcomeTone = 'neutral';
+      ended = true;
+      break;
+    }
+
+    case 'join_cattle_drive': {
+      effects.joinNpcCattleDriveGroupId = ent.group?.id ?? -1;
+      const prestige = ctx.player.droverPrestige ?? 10;
+      speech = prestige >= 50
+        ? `"Well I'll be—glad to ride alongside a real drover! Take the outside wing and help keep strays turned toward the railhead. Watch the ridge for rustlers."`
+        : `"Alright greenhorn, stay off the herd's heels unless you want a stampede! Ride the flank, watch my lead, and you'll earn your wages."`;
+      outcomeText = `Joined ${ent.group?.name || 'Cattle Drive'} as Hired Hand!`;
+      outcomeTone = 'good';
+      ended = true;
+      break;
+    }
+
+    case 'leave_cattle_drive': {
+      effects.leaveNpcCattleDrive = true;
+      speech = `"Suit yourself—safe riding out on the prairie."`;
+      outcomeText = 'Left NPC cattle drive';
+      outcomeTone = 'neutral';
+      ended = true;
+      break;
+    }
+
+    case 'accept_cattle_drive': {
+      effects.acceptCattleDrive = { originId: ctx.settlementId };
+      const prestige = ctx.player.droverPrestige ?? 10;
+      speech = prestige >= 45
+        ? `"We've got prime Longhorns penned and ready for Redwater Stockyards. You're Trail Boss—take the wide open plains north, keep strays tight, and watch for rustlers. Full railhead price per head delivered!"`
+        : `"Got a small herd of Longhorns bound for Redwater Stockyards. Ride behind 'em to push, use [G] to whoop 'em along, and consider hiring a hand or two—too many head for one rider gets messy fast!"`;
+      outcomeText = 'Cattle Drive Contract started! Herd assembled outside town.';
+      outcomeTone = 'good';
+      ended = true;
+      break;
+    }
+
+    case 'sell_player_herd': {
+      effects.sellPlayerHerdAt = ctx.settlementId;
+      speech = `"Fine-looking beeves—let's tally every brand coming through the gate and settle up in hard coin!"`;
+      outcomeText = 'Tallying & selling your branded cattle...';
+      outcomeTone = 'good';
+      ended = true;
       break;
     }
 

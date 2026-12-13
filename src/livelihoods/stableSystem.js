@@ -203,6 +203,30 @@ export class StableSystem {
   }
 
   /**
+   * Spawns a freshly tamed wild horse directly into the player's owned horse string!
+   */
+  spawnTamedWildHorse(traits, { x, z, yaw = 0 } = {}) {
+    const stats = getBreedStats(traits?.buildPreset || 'mustang');
+    const cleanTraits = sanitizeHorseTraits({
+      ...traits,
+      isOwned: true,
+      ownerId: 'player'
+    });
+    const horseRecord = {
+      id: `wild_tamed_${this._nextSeed++}`,
+      traits: cleanTraits,
+      breedLabel: stats.breedLabel,
+      roleTag: stats.roleTag,
+      speedMult: cleanTraits.speedMult || stats.speedMult,
+      maxStamina: cleanTraits.maxStamina || stats.maxStamina,
+      price: stats.price,
+      isOwned: true,
+      ownerId: 'player'
+    };
+    return this.spawnWorldHorse(horseRecord, { x, z, yaw, isDelivery: false });
+  }
+
+  /**
    * Spawns a live world Horse entity (owned by player OR tied for a stable delivery job)
    * that can follow in a multi-horse lead string or be mounted!
    */
@@ -307,6 +331,13 @@ export class StableSystem {
 
       h.position.y = this.getSupportHeight(h.position.x, h.position.z, h.position.y + 0.8);
       h.turnVel = clampedDt > 0.0001 ? (h.yaw - prevYaw) / clampedDt : 0;
+      if (h.speed < 0.14) {
+        h._idleSec = (h._idleSec || 0) + clampedDt;
+        h._grazingAmt = THREE.MathUtils.lerp(h._grazingAmt || 0, h._idleSec > 3.5 ? 0.85 : 0, Math.min(1, clampedDt * 1.8));
+      } else {
+        h._idleSec = 0;
+        h._grazingAmt = THREE.MathUtils.lerp(h._grazingAmt || 0, 0, Math.min(1, clampedDt * 5.0));
+      }
       h.rig.group.position.copy(h.position);
       h.rig.group.rotation.y = h.yaw;
       h.rig.update(clampedDt, {
@@ -314,6 +345,7 @@ export class StableSystem {
         turnVel: h.turnVel,
         grounded: true,
         verticalVel: 0,
+        grazing: h._grazingAmt || 0,
         isCreator: false
       });
 
@@ -515,18 +547,37 @@ export class StableSystem {
       this._corralGroup.add(sideRail);
     }
 
-    // Hydrate up to 5 actual finite horses standing in the fenced paddock!
+    // Hydrate up to 5 actual finite horses living & grazing freely inside the fenced paddock!
     const visibleCount = Math.min(stable.horses.length, 5);
     for (let i = 0; i < visibleCount; i++) {
       const rec = stable.horses[i];
-      const hx = stable.x - 5.2 + i * 2.6;
+      const hx = stable.x - 5.2 + i * 2.5;
       const hz = stable.z - 1.5 + ((i % 2) * 2.2);
       const hy = this.getSupportHeight(hx, hz, baseY + 1);
+      const initYaw = (i % 2 === 0 ? 0.35 : -0.45) + i * 0.6;
       const rig = createHorseRig(rec.traits);
       rig.group.position.set(hx, hy, hz);
-      rig.group.rotation.y = (i % 2 === 0 ? 0.35 : -0.45);
+      rig.group.rotation.y = initYaw;
       this._corralGroup.add(rig.group);
-      this._hydratedHorses.push({ record: rec, rig });
+      this._hydratedHorses.push({
+        record: rec,
+        rig,
+        x: hx,
+        y: hy,
+        z: hz,
+        yaw: initYaw,
+        speed: 0,
+        turnVel: 0,
+        paddockState: i % 2 === 0 ? 'graze' : 'idle', // 'graze' | 'idle' | 'walk'
+        stateTimer: 2.5 + i * 1.4,
+        targetX: hx,
+        targetZ: hz,
+        grazingAmt: i % 2 === 0 ? 0.85 : 0.0,
+        centerX: stable.x,
+        centerZ: stable.z,
+        halfW: 6.4,
+        halfD: 4.4
+      });
     }
 
     // Display the stable's finite available wagons parked neatly in the wagon yard beside the livery!
@@ -694,13 +745,88 @@ export class StableSystem {
       else this._clearCorralVisuals();
     }
 
-    // Gentle idle breathing/tail sway on visible corral horses
+    // Autonomous living paddock AI on visible corral horses (wandering, smooth turning, grazing & neighbor separation!)
+    const cDt = Math.min(dt, 0.05);
     for (let i = 0; i < this._hydratedHorses.length; i++) {
-      this._hydratedHorses[i].rig.update(dt, {
-        speed: 0,
-        turnVel: 0,
+      const h = this._hydratedHorses[i];
+      const prevYaw = h.yaw || 0;
+      h.stateTimer -= cDt;
+
+      if (h.stateTimer <= 0) {
+        const roll = Math.random();
+        if (roll < 0.44) {
+          h.paddockState = 'walk';
+          h.targetX = h.centerX + (Math.random() * 2 - 1) * h.halfW;
+          h.targetZ = h.centerZ + (Math.random() * 2 - 1) * h.halfD;
+          h.stateTimer = 5.0 + Math.random() * 6.0;
+        } else if (roll < 0.80) {
+          h.paddockState = 'graze';
+          h.stateTimer = 4.5 + Math.random() * 7.5;
+        } else {
+          h.paddockState = 'idle';
+          h.stateTimer = 3.0 + Math.random() * 5.0;
+        }
+      }
+
+      let targetSpeed = 0;
+      let wantX = 0;
+      let wantZ = 0;
+      if (h.paddockState === 'walk') {
+        const dx = h.targetX - h.x;
+        const dz = h.targetZ - h.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 0.85) {
+          h.paddockState = Math.random() < 0.65 ? 'graze' : 'idle';
+          h.stateTimer = 4.0 + Math.random() * 6.0;
+        } else {
+          wantX = dx / dist;
+          wantZ = dz / dist;
+          targetSpeed = 1.45;
+        }
+      }
+
+      // Soft separation between paddock mates so corral horses never clip into each other!
+      for (let j = 0; j < this._hydratedHorses.length; j++) {
+        if (j === i) continue;
+        const o = this._hydratedHorses[j];
+        const sdx = h.x - o.x;
+        const sdz = h.z - o.z;
+        const sd = Math.hypot(sdx, sdz);
+        if (sd > 0.01 && sd < 2.25) {
+          const push = (2.25 - sd) / 2.25;
+          wantX += (sdx / sd) * push * 1.3;
+          wantZ += (sdz / sd) * push * 1.3;
+          if (targetSpeed < 0.6) targetSpeed = 0.85;
+        }
+      }
+
+      const wLen = Math.hypot(wantX, wantZ);
+      if (wLen > 0.05 && targetSpeed > 0.08) {
+        const wantYaw = Math.atan2(wantX / wLen, wantZ / wLen);
+        let dYaw = ((wantYaw - h.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+        if (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        const maxTurn = 1.45 * cDt;
+        h.yaw += THREE.MathUtils.clamp(dYaw * Math.min(1, cDt * 3.5), -maxTurn, maxTurn);
+        h.speed = THREE.MathUtils.lerp(h.speed, targetSpeed, Math.min(1, cDt * 3.6));
+        h.x = THREE.MathUtils.clamp(h.x + Math.sin(h.yaw) * h.speed * cDt, h.centerX - h.halfW, h.centerX + h.halfW);
+        h.z = THREE.MathUtils.clamp(h.z + Math.cos(h.yaw) * h.speed * cDt, h.centerZ - h.halfD, h.centerZ + h.halfD);
+      } else {
+        h.speed = THREE.MathUtils.lerp(h.speed, 0, Math.min(1, cDt * 4.5));
+      }
+
+      h.y = this.getSupportHeight(h.x, h.z, h.y + 0.5);
+      h.turnVel = cDt > 0.0001 ? (h.yaw - prevYaw) / cDt : 0;
+      const targetGraze = h.speed < 0.14 && h.paddockState === 'graze' ? 0.92 : 0.0;
+      h.grazingAmt = THREE.MathUtils.lerp(h.grazingAmt || 0, targetGraze, Math.min(1, cDt * 2.2));
+
+      h.rig.group.position.set(h.x, h.y, h.z);
+      h.rig.group.rotation.y = h.yaw;
+      h.rig.update(cDt, {
+        speed: h.speed,
+        turnVel: h.turnVel,
         grounded: true,
         verticalVel: 0,
+        grazing: h.grazingAmt,
         isCreator: false
       });
     }

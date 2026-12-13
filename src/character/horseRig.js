@@ -1200,7 +1200,7 @@ export class HorseRig {
    * Idle breathing, blinking, ear twitches, tail fly-swishes, Walk, Trot, Gallop & Jump,
    * plus damped spring physics on tail & mane!
    */
-  update(dt, { speed = 0, turnVel = 0, grounded = true, verticalVel = 0, isCreator = false } = {}) {
+  update(dt, { speed = 0, turnVel = 0, grounded = true, verticalVel = 0, isCreator = false, grazing = 0, bucking = 0 } = {}) {
     const cDt = Math.min(dt, 0.04);
     this._animTime += cDt;
     const t = this._animTime;
@@ -1298,24 +1298,44 @@ export class HorseRig {
       driveLeg('fr', frP, true);
       driveLeg('bl', blP, false);
       driveLeg('br', brP, false);
+    } else if (bucking > 0.05 && !isCreator) {
+      // Wild horse break-in bucking & rearing motion!
+      const bp = t * 11.5;
+      const rear = Math.sin(bp) * 0.34 * bucking;
+      this.joints.barrel.position.y = this._barrelBaseY + Math.abs(Math.sin(bp)) * 0.14 * bucking;
+      this.joints.barrel.rotation.set(-rear, 0, Math.sin(bp * 0.7) * 0.14 * bucking);
+      this.joints.neck.rotation.set(-0.22 - rear * 0.4, Math.sin(bp * 0.9) * 0.25 * bucking, 0);
+      this.joints.head.rotation.x = 0.55 + Math.cos(bp) * 0.18 * bucking;
+      this.joints.flUpper.rotation.x = -0.82 * Math.max(0, Math.sin(bp)) * bucking;
+      this.joints.flLower.rotation.x = 0.95 * Math.max(0, Math.sin(bp)) * bucking;
+      this.joints.frUpper.rotation.x = -0.72 * Math.max(0, Math.sin(bp + 0.35)) * bucking;
+      this.joints.frLower.rotation.x = 0.85 * Math.max(0, Math.sin(bp + 0.35)) * bucking;
+      this.joints.blUpper.rotation.x = 0.72 * Math.max(0, -Math.sin(bp)) * bucking;
+      this.joints.blLower.rotation.x = -0.35 * Math.max(0, -Math.sin(bp)) * bucking;
+      this.joints.brUpper.rotation.x = 0.65 * Math.max(0, -Math.sin(bp + 0.3)) * bucking;
+      this.joints.brLower.rotation.x = -0.30 * Math.max(0, -Math.sin(bp + 0.3)) * bucking;
     } else {
-      // Calm noble breathing & gentle head sway at idle / Character Creator
+      // Calm noble breathing, gentle head sway, or smooth head-down grazing in paddocks & pastures!
       const breath = Math.sin(t * 1.65);
+      const grazeAmt = isCreator ? 0 : THREE.MathUtils.clamp(grazing || 0, 0, 1);
       this.joints.barrel.position.y = this._barrelBaseY + breath * 0.006;
-      this.joints.barrel.rotation.set(0, 0, 0);
+      this.joints.barrel.rotation.set(grazeAmt * 0.06, 0, 0);
 
+      const grazeNibble = grazeAmt > 0.05 ? Math.sin(t * 3.8) * 0.06 * grazeAmt : 0;
       this.joints.neck.rotation.set(
-        Math.sin(t * 0.62) * 0.05,
-        Math.sin(t * 0.38) * 0.065,
+        THREE.MathUtils.lerp(Math.sin(t * 0.62) * 0.05, 1.02 + grazeNibble, grazeAmt),
+        Math.sin(t * 0.38) * 0.065 * (1 - grazeAmt * 0.5),
         0
       );
-      this.joints.head.rotation.x = 0.72 + Math.sin(t * 0.75) * 0.04;
+      this.joints.head.rotation.x = THREE.MathUtils.lerp(0.72 + Math.sin(t * 0.75) * 0.04, 0.34 + grazeNibble * 0.8, grazeAmt);
 
       for (const key of ['fl', 'fr', 'bl', 'br']) {
         this.joints[`${key}Upper`].rotation.x = 0;
         this.joints[`${key}Lower`].rotation.x = 0;
       }
-      // Subtle relaxed resting hind leg stance
+      // Subtle grazing front leg stagger or resting hind leg stance
+      this.joints.flUpper.rotation.x = -0.14 * grazeAmt;
+      this.joints.frUpper.rotation.x = 0.08 * grazeAmt;
       this.joints.brUpper.rotation.x = 0.08;
       this.joints.brLower.rotation.x = -0.10;
     }

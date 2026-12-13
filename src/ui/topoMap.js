@@ -84,6 +84,7 @@ export function createTopoMap(controller, npcSim = null) {
   let mapTexture = null;
   let animFrameId = null;
   let _npcRedrawAccum = 0;
+  let _herdSim = null;
 
   const orbit = {
     yaw: -0.35,
@@ -887,6 +888,56 @@ export function createTopoMap(controller, npcSim = null) {
       ctx2d.restore();
     }
 
+    // Finite Wildlife & Cattle Herds Layer (Buffalo, Wild Longhorns, Wild Horses & Your Branded Herd!)
+    if (layers.npcs && _herdSim && Array.isArray(_herdSim.herds)) {
+      ctx2d.save();
+      for (let i = 0; i < _herdSim.herds.length; i++) {
+        const h = _herdSim.herds[i];
+        let live = 0;
+        for (let k = 0; k < h.animals.length; k++) if (!h.animals[k].dead) live++;
+        if (live === 0) continue;
+        // Ranch cowboy herds already show on the Cowboy Herd marker, so show a tiny head count badge on them
+        if (h.cowboyGroupId != null && !h.isPlayerHerd) continue;
+        const [hx, hy] = worldToPixel(h.x, h.z);
+        ctx2d.beginPath();
+        if (h.isPlayerHerd) {
+          ctx2d.arc(hx, hy, 5.6, 0, Math.PI * 2);
+          ctx2d.fillStyle = '#ffe066';
+          ctx2d.strokeStyle = '#1f1206';
+          ctx2d.lineWidth = 1.8;
+          ctx2d.fill();
+          ctx2d.stroke();
+          ctx2d.font = '700 8.5px "Segoe UI", sans-serif';
+          ctx2d.textAlign = 'left';
+          ctx2d.fillStyle = '#ffe066';
+          ctx2d.fillText(`★ Herd (${live})`, hx + 7.5, hy + 3);
+        } else if (h.species === 'wild_horse') {
+          ctx2d.arc(hx, hy, 3.6, 0, Math.PI * 2);
+          ctx2d.fillStyle = '#f5ede0';
+          ctx2d.strokeStyle = '#2c1e12';
+          ctx2d.lineWidth = 1.2;
+          ctx2d.fill();
+          ctx2d.stroke();
+        } else if (h.species === 'buffalo') {
+          ctx2d.arc(hx, hy, 4.1, 0, Math.PI * 2);
+          ctx2d.fillStyle = '#6c4226';
+          ctx2d.strokeStyle = '#f4d9b5';
+          ctx2d.lineWidth = 1.0;
+          ctx2d.fill();
+          ctx2d.stroke();
+        } else {
+          // Wild Maverick Longhorn Cattle
+          ctx2d.arc(hx, hy, 3.8, 0, Math.PI * 2);
+          ctx2d.fillStyle = '#c88042';
+          ctx2d.strokeStyle = '#1c1208';
+          ctx2d.lineWidth = 1.1;
+          ctx2d.fill();
+          ctx2d.stroke();
+        }
+      }
+      ctx2d.restore();
+    }
+
     const activeContract = _contractSystem?.getActiveContract?.();
     if (activeContract && activeContract.status === 'active') {
       const [cx, cy] = worldToPixel(activeContract.destX, activeContract.destZ);
@@ -1568,6 +1619,7 @@ export function createTopoMap(controller, npcSim = null) {
   return {
     isOpen: () => open,
     setContractSystem: (cs) => { _contractSystem = cs; },
+    setHerdSim: (hs) => { _herdSim = hs; },
     setPlayerAssets: ({ wagonManager = null, stableSystem = null } = {}) => {
       if (wagonManager) _wagonManager = wagonManager;
       if (stableSystem) _stableSystem = stableSystem;

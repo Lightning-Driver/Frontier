@@ -3,6 +3,7 @@ import { getMacroWorld } from '../world/macroWorld.js';
 import { NPC_JOB_META } from '../npc/npcSocial.js';
 import { buildPlayerVisibleSnapshot, createNpcMemoryStore } from '../npc/npcMemory.js';
 import { selectNpcDialogueChoice, startNpcDialogue, startNpcStandoffDialogue } from '../npc/npcDialogue.js';
+import { CREW_ORDER, INDIVIDUAL_ORDER } from '../herds/herdWorldSim.js';
 import { createTopoMap } from './topoMap.js';
 
 function getCurrentLocationInfo(pos) {
@@ -81,15 +82,32 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
   const npcCardDesc = document.getElementById('npc-card-desc');
   const clickOverlay = document.getElementById('click-overlay');
   const crosshair = document.getElementById('crosshair');
+  const reticlePill = document.getElementById('reticle-target-pill');
+  const crewOrderBar = document.getElementById('crew-order-bar');
+  const crewOrderTitle = document.getElementById('crew-order-title');
+  const crewOrderSlots = document.getElementById('crew-order-slots');
+  const tameMinigame = document.getElementById('tame-minigame');
+  const tameTitle = document.getElementById('tame-title');
+  const tameProgress = document.getElementById('tame-progress');
+  const tameZone = document.getElementById('tame-zone');
+  const tameCursor = document.getElementById('tame-cursor');
   const topoMap = createTopoMap(controller, npcSim);
 
-  // Live dialogue dependencies bound from main.js (graceful fallback if unbound)
+  // Live dialogue & herding dependencies bound from main.js (graceful fallback if unbound)
   const dialogueDeps = {
     characterRig: null,
     survivalState: null,
     combat: null,
-    npcMemory: createNpcMemoryStore()
+    npcMemory: createNpcMemoryStore(),
+    herdSim: null,
+    herdHydrator: null
   };
+
+  // Zero-pause mounted [Z] Crew Command Bar & 46m reticle look-at targeting state
+  let crewBarOpen = false;
+  let crewBarTarget = null; // snapshot of reticleTarget when [Z] opened
+  let liveReticleTarget = null;
+  let reticleScanAccum = 0;
 
   let activeDialogue = null; // { ent, session, timer }
   let lastDialogueUnlockMs = 0;
@@ -205,6 +223,221 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
         });
       }
     }
+    if (effects.hireCowboyNpcId != null && dialogueDeps.herdSim) {
+      const res = dialogueDeps.herdSim.hireCowboy(effects.hireCowboyNpcId, sv);
+      if (res.ok) {
+        sv?.pushToast?.(`${res.name} joined your cowboy outfit (-$${res.wage}). Press [Z] anytime for crew orders!`, 'good');
+      } else if (res.message) {
+        sv?.pushToast?.(res.message, 'warn');
+      }
+    }
+    if (effects.crewIndividualOrder && dialogueDeps.herdSim) {
+      const ord = effects.crewIndividualOrder;
+      if (ord.order === 'flank') {
+        dialogueDeps.herdSim.clearIndividualCowboyOrder(ord.npcId);
+        dialogueDeps.herdSim.setCrewOrder(CREW_ORDER.FLANK);
+      } else if (ord.order === 'stay') {
+        dialogueDeps.herdSim.setIndividualCowboyOrder(ord.npcId, {
+          order: INDIVIDUAL_ORDER.STAY,
+          targetX: ord.x,
+          targetZ: ord.z,
+          label: 'Circling Here'
+        });
+      }
+    }
+    if (effects.dismissCowboyNpcId != null && dialogueDeps.herdSim) {
+      dialogueDeps.herdSim.dismissCowboy(effects.dismissCowboyNpcId, controller.position.x, controller.position.z);
+      sv?.pushToast?.('Dismissed hired cowboy back to town.', 'info');
+    }
+    if (effects.joinNpcCattleDriveGroupId != null && dialogueDeps.contractSystem && ent?.group) {
+      const res = dialogueDeps.contractSystem.joinNpcCattleDrive(ent.group);
+      if (!res?.ok && res?.reason) sv?.pushToast?.(res.reason, 'warn');
+    }
+    if (effects.leaveNpcCattleDrive && dialogueDeps.contractSystem) {
+      dialogueDeps.contractSystem.leaveNpcCattleDrive();
+    }
+    if (effects.acceptCattleDrive && dialogueDeps.contractSystem) {
+      const res = dialogueDeps.contractSystem.startCattleDriveContract({
+        originId: effects.acceptCattleDrive.originId || 'broken_spur_ranch',
+        destId: 'redwater_junction',
+        headCount: 7
+      });
+      if (!res?.ok && res?.reason) sv?.pushToast?.(res.reason, 'warn');
+    }
+    if (effects.sellPlayerHerdAt && dialogueDeps.herdSim) {
+      const res = dialogueDeps.herdSim.sellPlayerHerdAt(effects.sellPlayerHerdAt, sv);
+      if (res.ok) {
+        sv?.pushToast?.(`Sold ${res.count} branded Longhorns at ${res.stockyardName} for $${res.payout}!`, 'gold');
+      } else if (res.message) {
+        sv?.pushToast?.(res.message, 'warn');
+      }
+    }
+  };
+
+  // --- Zero-Pause Mounted Crew Order Bar ([Z] + [1]-[4]) ---
+  const renderCrewOrderBar = () => {
+    if (!crewOrderBar || !crewOrderSlots || !crewOrderTitle) return;
+    if (!crewBarOpen) {
+      crewOrderBar.classList.remove('visible');
+      return;
+    }
+    const hs = dialogueDeps.herdSim;
+    const crewCount = hs?.hiredCowboyIds?.length || 0;
+    const tgt = crewBarTarget;
+    let slots = [];
+    if (tgt && tgt.kind === 'cowboy') {
+      crewOrderTitle.textContent = `Direct Order → ${tgt.title} (Press 1–4 · Z Close)`;
+      slots = [
+        { k: 1, text: 'Go Ahead (Point)' },
+        { k: 2, text: 'Stay & Circle Here' },
+        { k: 3, text: 'Fetch Nearest Stray' },
+        { k: 4, text: 'Follow Me' }
+      ];
+    } else if (tgt && tgt.kind === 'animal' && tgt.isStray) {
+      crewOrderTitle.textContent = `Targeted Stray → ${tgt.title} (Press 1–4 · Z Close)`;
+      slots = [
+        { k: 1, text: 'Send Cowboy After Stray!' },
+        { k: 2, text: 'All: Gather Strays' },
+        { k: 3, text: 'All: Circle & Graze' },
+        { k: 4, text: 'All: Flank & Drive' }
+      ];
+    } else {
+      crewOrderTitle.textContent = `Cowboy Crew (${crewCount} hired) · Press 1–4 · Z Close`;
+      slots = [
+        { k: 1, text: 'Flank & Drive' },
+        { k: 2, text: 'Circle & Graze (Hold)' },
+        { k: 3, text: 'Round Up Strays' },
+        { k: 4, text: 'Rally on Trail Boss' }
+      ];
+    }
+    crewOrderSlots.innerHTML = slots
+      .map((s) => `<div class="crew-order-slot"><kbd>${s.k}</kbd>${s.text}</div>`)
+      .join('');
+    crewOrderBar.classList.add('visible');
+  };
+
+  const closeCrewBar = () => {
+    crewBarOpen = false;
+    crewBarTarget = null;
+    crewOrderBar?.classList.remove('visible');
+  };
+
+  const toggleCrewBar = () => {
+    const hs = dialogueDeps.herdSim;
+    if (!hs || hs.hiredCowboyIds.length === 0) {
+      dialogueDeps.survivalState?.pushToast?.('No cowboys hired yet! Talk to any free rider/hand in town or on the trail to hire them.', 'info');
+      closeCrewBar();
+      return;
+    }
+    if (crewBarOpen) {
+      closeCrewBar();
+      return;
+    }
+    crewBarOpen = true;
+    crewBarTarget = liveReticleTarget;
+    renderCrewOrderBar();
+  };
+
+  const executeCrewBarChoice = (num) => {
+    const hs = dialogueDeps.herdSim;
+    const hh = dialogueDeps.herdHydrator;
+    const sv = dialogueDeps.survivalState;
+    if (!hs || !crewBarOpen) return false;
+    const tgt = crewBarTarget;
+
+    if (tgt && tgt.kind === 'cowboy') {
+      const cid = tgt.npcId;
+      const cName = tgt.title;
+      const fwdX = -Math.sin(controller.yaw);
+      const fwdZ = -Math.cos(controller.yaw);
+      if (num === 1) {
+        hs.setIndividualCowboyOrder(cid, {
+          order: INDIVIDUAL_ORDER.GO,
+          targetX: controller.position.x + fwdX * 32,
+          targetZ: controller.position.z + fwdZ * 32,
+          label: 'Riding Out'
+        });
+        sv?.pushToast?.(`${cName}: "Heading out ahead, Boss!"`, 'good');
+      } else if (num === 2) {
+        hs.setIndividualCowboyOrder(cid, {
+          order: INDIVIDUAL_ORDER.STAY,
+          targetX: tgt.entity?.x ?? controller.position.x,
+          targetZ: tgt.entity?.z ?? controller.position.z,
+          label: 'Holding & Circling'
+        });
+        sv?.pushToast?.(`${cName}: "Staying put and circling easy."`, 'info');
+      } else if (num === 3) {
+        const strays = hh?.getActiveStrays?.('player_herd') || [];
+        if (strays.length > 0) {
+          hs.setIndividualCowboyOrder(cid, {
+            order: INDIVIDUAL_ORDER.FETCH_STRAY,
+            targetAnimalId: strays[0].id,
+            label: 'Fetching Stray'
+          });
+          sv?.pushToast?.(`${cName}: "I'll cut that stray off and turn it back!"`, 'good');
+        } else {
+          hs.clearIndividualCowboyOrder(cid);
+          sv?.pushToast?.(`${cName}: "No strays loose right now—watching the flank!"`, 'info');
+        }
+      } else if (num === 4) {
+        hs.setIndividualCowboyOrder(cid, {
+          order: INDIVIDUAL_ORDER.FOLLOW,
+          label: 'Following Boss'
+        });
+        sv?.pushToast?.(`${cName}: "Right on your tail, Boss!"`, 'good');
+      }
+      closeCrewBar();
+      return true;
+    }
+
+    if (tgt && tgt.kind === 'animal' && tgt.isStray) {
+      if (num === 1) {
+        // Dispatch the nearest hired cowboy directly after THIS exact stray!
+        let bestId = hs.hiredCowboyIds[0];
+        let bestD = Infinity;
+        for (let i = 0; i < hs.hiredCowboyIds.length; i++) {
+          const cid = hs.hiredCowboyIds[i];
+          const cent = npcHydrator?.active?.get?.(cid);
+          if (!cent) continue;
+          const d = Math.hypot(cent.x - tgt.entity.x, cent.z - tgt.entity.z);
+          if (d < bestD) { bestD = d; bestId = cid; }
+        }
+        hs.setIndividualCowboyOrder(bestId, {
+          order: INDIVIDUAL_ORDER.FETCH_STRAY,
+          targetAnimalId: tgt.animalId,
+          label: 'Fetching Stray'
+        });
+        const prof = npcSim?.social?.profiles?.get?.(bestId);
+        sv?.pushToast?.(`Sent ${prof?.firstName || 'cowboy'} to cut off the ${tgt.title}!`, 'good');
+      } else if (num === 2) {
+        hs.setCrewOrder(CREW_ORDER.GATHER);
+        sv?.pushToast?.('Crew Order: Round up all strays!', 'good');
+      } else if (num === 3) {
+        hs.setCrewOrder(CREW_ORDER.HOLD);
+        sv?.pushToast?.('Crew Order: Circle herd & let \'em graze.', 'info');
+      } else if (num === 4) {
+        hs.setCrewOrder(CREW_ORDER.FLANK);
+        sv?.pushToast?.('Crew Order: Flank & drive forward!', 'good');
+      }
+      closeCrewBar();
+      return true;
+    }
+
+    if (num === 1) {
+      hs.setCrewOrder(CREW_ORDER.FLANK);
+      sv?.pushToast?.('Crew Order: Ride flank & drive the herd!', 'good');
+    } else if (num === 2) {
+      hs.setCrewOrder(CREW_ORDER.HOLD);
+      sv?.pushToast?.('Crew Order: Smooth circular grazing hold.', 'info');
+    } else if (num === 3) {
+      hs.setCrewOrder(CREW_ORDER.GATHER);
+      sv?.pushToast?.('Crew Order: Fan out and round up strays!', 'good');
+    } else if (num === 4) {
+      hs.setCrewOrder(CREW_ORDER.RALLY);
+      sv?.pushToast?.('Crew Order: Rally tight on Trail Boss!', 'warn');
+    }
+    closeCrewBar();
+    return true;
   };
 
   const renderDialogueCard = (session, ent) => {
@@ -586,6 +819,24 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
     if (topoMap.isOpen()) return;
     if (document.body.classList.contains('modal-active') || document.body.classList.contains('permadeath-active')) return;
 
+    // Zero-Pause Mounted Crew Order Bar ([1]-[4] execute order cleanly without unlocking mouse or drawing guns!)
+    if (crewBarOpen && !controller.devMode) {
+      if (e.code === 'Escape' && !e.repeat) {
+        closeCrewBar();
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (!e.repeat && (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3' || e.code === 'Digit4')) {
+        const num = Number(e.code.slice(5));
+        if (executeCrewBarChoice(num)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          return;
+        }
+      }
+    }
+
     // Interactive NPC Dialogue Replies ([1]-[4] keep mouse-look active; second [Esc] while unlocked closes dialogue)
     if (isDialogueInteractive() && !controller.devMode) {
       if (e.code === 'Escape' && !e.repeat && !controller.isLocked && performance.now() - lastDialogueUnlockMs > 250) {
@@ -625,11 +876,16 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
   document.body.appendChild(contractBadge);
 
   return {
-    bindDialogueSystems({ characterRig = null, survivalState = null, combat = null, npcMemory = null, contractSystem = null, wagonManager = null, stableSystem = null } = {}) {
+    bindDialogueSystems({ characterRig = null, survivalState = null, combat = null, npcMemory = null, contractSystem = null, wagonManager = null, stableSystem = null, herdSim = null, herdHydrator = null } = {}) {
       if (characterRig) dialogueDeps.characterRig = characterRig;
       if (survivalState) dialogueDeps.survivalState = survivalState;
       if (combat) dialogueDeps.combat = combat;
       if (npcMemory) dialogueDeps.npcMemory = npcMemory;
+      if (herdSim) {
+        dialogueDeps.herdSim = herdSim;
+        topoMap.setHerdSim?.(herdSim);
+      }
+      if (herdHydrator) dialogueDeps.herdHydrator = herdHydrator;
       if (contractSystem) {
         dialogueDeps.contractSystem = contractSystem;
         topoMap.setContractSystem?.(contractSystem);
@@ -638,6 +894,8 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
         topoMap.setPlayerAssets?.({ wagonManager, stableSystem });
       }
     },
+    toggleCrewBar,
+    isCrewBarOpen: () => crewBarOpen,
     isDialogueOpen: () => isDialogueInteractive(),
     closeNpcDialogue,
     update(dt) {
@@ -730,11 +988,63 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
           } else if (grp) {
             statusLine = `En route to ${activeJob.destName} (${distStr}) · [T] Board Wagon`;
           }
+        } else if (activeJob.type === 'cattle_drive') {
+          const liveHead = dialogueDeps.herdSim?.getPlayerHerdCount?.() ?? 0;
+          const hired = dialogueDeps.herdSim?.hiredCowboyIds?.length ?? 0;
+          statusLine = `${liveHead}/${activeJob.startHeadCount} head · ${hired} crew · ${distStr} to ${activeJob.destName} · [Z] Crew · [G] Whoop`;
+        } else if (activeJob.type === 'npc_cattle_drive') {
+          const pct = Math.min(100, Math.round(((activeJob.escortTime || 0) / Math.max(1, activeJob.escortTargetTime || 75)) * 100));
+          statusLine = `Flank shift ${pct}% complete · Ride near the herd & watch for rustlers`;
         }
         const payStr = activeJob.rewardCash > 0 ? ` · Pay $${activeJob.rewardCash}` : '';
         contractBadge.innerHTML =
           `<div style="color:#f0c674;font-weight:700;letter-spacing:0.3px;">📜 ${activeJob.title}${payStr}</div>` +
           `<div style="color:#d6c7ae;font-size:11px;margin-top:2px;">${statusLine}</div>`;
+      }
+
+      // 46m Reticle Target Pill (for Hired Cowboys & Stray Cattle — enables zero-pause mounted [Z] targeting!)
+      reticleScanAccum += dt;
+      if (reticleScanAccum >= 0.12) {
+        reticleScanAccum = 0;
+        if (controller.isInPortraitMode() || controller.devMode || isDialogueInteractive() || document.body.classList.contains('modal-active')) {
+          liveReticleTarget = null;
+        } else if (controller.camera && controller._tmpVecA) {
+          controller.camera.getWorldDirection(controller._tmpVecA);
+          const cb = npcHydrator?.getReticleCowboyTarget?.(controller.camera.position, controller._tmpVecA, 46) || null;
+          const an = !cb ? (dialogueDeps.herdHydrator?.getReticleAnimalTarget?.(controller.camera.position, controller._tmpVecA, 46) || null) : null;
+          liveReticleTarget = cb || (an && (an.isStray || dialogueDeps.herdHydrator?.ropedEntity === an.entity) ? an : null);
+        }
+        if (reticlePill) {
+          if (liveReticleTarget) {
+            reticlePill.innerHTML = `<div class="rtp-title">${liveReticleTarget.title}</div><div class="rtp-sub">${liveReticleTarget.subtitle}</div>`;
+            reticlePill.classList.add('visible');
+          } else {
+            reticlePill.classList.remove('visible');
+          }
+        }
+      }
+
+      // Wild Horse Break-In Balance Minigame UI
+      const bi = dialogueDeps.herdHydrator?.breakIn;
+      if (tameMinigame) {
+        if (bi) {
+          tameMinigame.classList.add('visible');
+          if (tameTitle && tameTitle.firstElementChild) {
+            tameTitle.firstElementChild.textContent = `Breaking In: ${bi.horseLabel}`;
+          }
+          if (tameProgress) tameProgress.textContent = `${bi.hits} / ${bi.hitsNeeded}`;
+          if (tameZone) {
+            const leftPct = Math.max(0, (bi.zoneCenter - bi.zoneHalfWidth) * 100);
+            const widthPct = Math.min(100 - leftPct, bi.zoneHalfWidth * 200);
+            tameZone.style.left = `${leftPct.toFixed(1)}%`;
+            tameZone.style.width = `${widthPct.toFixed(1)}%`;
+          }
+          if (tameCursor) {
+            tameCursor.style.left = `${(bi.cursor * 100).toFixed(1)}%`;
+          }
+        } else {
+          tameMinigame.classList.remove('visible');
+        }
       }
 
       topoMap.update(dt);

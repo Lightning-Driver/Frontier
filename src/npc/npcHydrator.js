@@ -13,10 +13,11 @@ import { evaluateNpcSchedule, getTierLayout } from './npcSchedules.js';
 import { NPC_JOB, NPC_JOB_META, REL_TYPE } from './npcSocial.js';
 import { GROUP_KIND } from './npcWorldSim.js';
 import { projectPointOntoRouteProgress } from './npcRoutes.js';
+import { CREW_ORDER, INDIVIDUAL_ORDER } from '../herds/herdWorldSim.js';
 
-const MAX_ACTIVE_NPCS = 20;
-const MAX_CACHED_RIGS = 28;
-const MAX_ACTIVE_HORSES = 8;
+const MAX_ACTIVE_NPCS = 24;
+const MAX_CACHED_RIGS = 32;
+const MAX_ACTIVE_HORSES = 13;
 const HYDRATE_SETTLEMENT_RADIUS = 148;
 const HYDRATE_GROUP_RADIUS = 132;
 const DEHYDRATE_RADIUS = 118;
@@ -50,6 +51,8 @@ export class NpcHydrator {
     this.terrainStreamer = terrainStreamer;
     this.npcMemory = npcMemory;
     this.getPlayerSnapshot = getPlayerSnapshot;
+    this.herdSim = null;
+    this.herdHydrator = null;
 
     // Active hydrated NPC entities: Map<npcId, entity>
     this.active = new Map();
@@ -100,6 +103,74 @@ export class NpcHydrator {
   bindWitnessSystems({ npcMemory = null, getPlayerSnapshot = null } = {}) {
     if (npcMemory) this.npcMemory = npcMemory;
     if (getPlayerSnapshot) this.getPlayerSnapshot = getPlayerSnapshot;
+  }
+
+  bindHerdSystems(herdSim, herdHydrator) {
+    this.herdSim = herdSim || null;
+    this.herdHydrator = herdHydrator || null;
+  }
+
+  /**
+   * Returns world positions of all hydrated mounted cowboys (hired crew + NPC cattle drives)
+   * so HerdHydrator applies realistic herding pressure & stray containment.
+   */
+  getCowboyRiderPositions() {
+    const out = [];
+    for (const ent of this.active.values()) {
+      if (ent.isDead) continue;
+      if (ent.mode === 'player_crew' || ent.group?.kind === GROUP_KIND.COWBOYS) {
+        out.push({ x: ent.x, z: ent.z, isHired: ent.mode === 'player_crew', npcId: ent.id });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Returns active trail campfire coordinates for cattle branding heat checks.
+   */
+  getActiveCampfirePositions() {
+    const out = [];
+    for (const cf of this._activeCampfires.values()) {
+      if (cf?.group) out.push({ x: cf.group.position.x, z: cf.group.position.z });
+    }
+    return out;
+  }
+
+  /**
+   * 46m reticle look-at scan for hired cowboys so the Trail Boss can aim at a rider at a gallop
+   * and issue Go / Stay / Fetch Stray / Follow orders via [Z]!
+   */
+  getReticleCowboyTarget(camPos, camDir, maxDist = 46) {
+    if (!this.herdSim || this.herdSim.hiredCowboyIds.length === 0) return null;
+    let best = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < this.herdSim.hiredCowboyIds.length; i++) {
+      const id = this.herdSim.hiredCowboyIds[i];
+      const ent = this.active.get(id);
+      if (!ent || ent.isDead) continue;
+      const dx = ent.x - camPos.x;
+      const dy = (ent.y + 1.55) - camPos.y;
+      const dz = ent.z - camPos.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > maxDist || dist < 1.2) continue;
+      const dot = (dx * camDir.x + dy * camDir.y + dz * camDir.z) / dist;
+      if (dot < 0.94) continue;
+      const score = (1 - dot) * dist;
+      if (score < bestScore) {
+        bestScore = score;
+        best = ent;
+      }
+    }
+    if (!best) return null;
+    const indiv = this.herdSim.cowboyOrders.get(best.id);
+    const statusLabel = indiv ? (indiv.label || indiv.order.toUpperCase()) : (this.herdSim.crewOrder || 'FLANK').toUpperCase();
+    return {
+      kind: 'cowboy',
+      npcId: best.id,
+      entity: best,
+      title: best.profile?.fullName || `Cowboy #${best.id}`,
+      subtitle: `Hired Hand · ${statusLabel} · [Z] Command`
+    };
   }
 
   setHitboxDebug(enabled) {
@@ -505,6 +576,22 @@ export class NpcHydrator {
     const desired = new Map(); // npcId -> descriptor
     const mw = this.npcSim.macroWorld;
 
+    // 0. Always hydrate the player's hired cowboy crew first so they NEVER disappear on the trail!
+    if (this.herdSim && this.herdSim.hiredCowboyIds.length > 0) {
+      for (let c = 0; c < this.herdSim.hiredCowboyIds.length; c++) {
+        const cid = this.herdSim.hiredCowboyIds[c];
+        if (this.npcSim.registry.health[cid] <= 0) continue;
+        desired.set(cid, {
+          id: cid,
+          mode: 'player_crew',
+          crewIdx: c,
+          group: null,
+          memberIdx: c,
+          priorityDist: -100 + c
+        });
+      }
+    }
+
     // 1. Check nearby Roaming Groups first (highest priority when you intercept a caravan/patrol/outlaws!)
     const activeGroupIds = new Set();
     for (let i = 0; i < this.npcSim.groups.length; i++) {
@@ -650,15 +737,29 @@ export class NpcHydrator {
         continue;
       }
       const desc = desired.get(id);
-      if (!desc || dist > DEHYDRATE_RADIUS) {
+      if (!desc || (desc.mode !== 'player_crew' && dist > DEHYDRATE_RADIUS)) {
         this._dehydrateNpc(id);
       } else {
         // Update live descriptor (schedule phase or roaming group ref)
+        const prevMode = ent.mode;
         ent.mode = desc.mode;
         ent.locationMeta = desc.locationMeta || null;
         ent.group = desc.group || null;
         ent.memberIdx = desc.memberIdx ?? 0;
+        if (desc.crewIdx !== undefined) ent.crewIdx = desc.crewIdx;
         if (desc.sched) ent.sched = desc.sched;
+        // If just hired as a player cowboy while already hydrated in town, lazily mount them up!
+        if (ent.mode === 'player_crew' && prevMode !== 'player_crew' && !ent.horseRig) {
+          const hTraits = generateNpcHorseTraits(ent.profile.seed, false);
+          const horseRig = createHorseRig(hTraits);
+          horseRig.setHitboxDebugVisible(this._hitboxDebug);
+          horseRig.group.position.set(ent.x, ent.y, ent.z);
+          horseRig.group.rotation.y = ent.yaw;
+          this.scene.add(horseRig.group);
+          ent.horseRig = horseRig;
+          const cached = this._rigCache.get(id);
+          if (cached) cached.horseRig = horseRig;
+        }
       }
     }
 
@@ -738,9 +839,11 @@ export class NpcHydrator {
       this._rigCache.set(id, cached);
     }
 
-    // Lazily attach a HorseRig if this NPC is part of a mounted roaming group (respecting horse budget!)
-    const wantsHorse = desc.mode === 'roaming' && this._needsHorseForGroup(desc.group, desc.memberIdx);
-    if (wantsHorse && !cached.horseRig && this._countActiveHorses() < MAX_ACTIVE_HORSES) {
+    // Lazily attach a HorseRig if this NPC is part of a mounted roaming group or hired cowboy crew!
+    const wantsHorse =
+      desc.mode === 'player_crew' ||
+      (desc.mode === 'roaming' && this._needsHorseForGroup(desc.group, desc.memberIdx));
+    if (wantsHorse && !cached.horseRig && (desc.mode === 'player_crew' || this._countActiveHorses() < MAX_ACTIVE_HORSES)) {
       const hTraits = generateNpcHorseTraits(profile.seed, profile.isNative);
       const horseRig = createHorseRig(hTraits);
       horseRig.setHitboxDebugVisible(this._hitboxDebug);
@@ -760,7 +863,15 @@ export class NpcHydrator {
     let initX = 0;
     let initZ = 0;
     let initYaw = 0;
-    if (desc.mode === 'roaming' && desc.group) {
+    if (desc.mode === 'player_crew') {
+      const pHerd = this.herdSim?.getPlayerHerd?.();
+      const baseX = pHerd ? pHerd.x : (this._lastPlayerPos?.x || 0);
+      const baseZ = pHerd ? pHerd.z : (this._lastPlayerPos?.z || 0);
+      const ang = (desc.crewIdx || 0) * 1.45;
+      initX = baseX + Math.cos(ang) * 9.5;
+      initZ = baseZ + Math.sin(ang) * 9.5;
+      initYaw = ang;
+    } else if (desc.mode === 'roaming' && desc.group) {
       const off = this._computeFormationOffset(desc.group, desc.memberIdx);
       initX = desc.group.x + off.x;
       initZ = desc.group.z + off.z;
@@ -787,6 +898,8 @@ export class NpcHydrator {
       sched: desc.sched || null,
       group: desc.group || null,
       memberIdx: desc.memberIdx ?? 0,
+      crewIdx: desc.crewIdx ?? 0,
+      orbitAngle: ((id * 1.618) % (Math.PI * 2)),
       x: initX,
       y: initY,
       z: initZ,
@@ -1882,6 +1995,14 @@ export class NpcHydrator {
       const back = -3.4 - Math.floor((idx - 3) / 2) * 2.4;
       return { x: rx * side * 2.2 + dx * back, z: rz * side * 2.2 + dz * back };
     }
+    if (group.kind === GROUP_KIND.COWBOYS) {
+      // Wide flanking drover positions around the moving cattle herd (wings + rear drag!)
+      if (idx === 0) return { x: rx * 13.0 + dx * 2.5, z: rz * 13.0 + dz * 2.5 };
+      if (idx === 1) return { x: -rx * 13.0 + dx * 2.5, z: -rz * 13.0 + dz * 2.5 };
+      if (idx === 2) return { x: -dx * 13.5, z: -dz * 13.5 };
+      const side = idx % 2 === 0 ? 1 : -1;
+      return { x: rx * side * 15.0 - dx * 8.0, z: rz * side * 15.0 - dz * 8.0 };
+    }
     // Natural staggered riding/walking column for patrols, cowboys, outlaws, marshals, miners
     const row = Math.floor(idx / 2);
     const side = idx === 0 ? 0 : (idx % 2 === 1 ? -1 : 1);
@@ -2017,6 +2138,7 @@ export class NpcHydrator {
     } = {}
   ) {
     const clampedDt = Math.min(dt, 0.05);
+    this._lastPlayerPos = playerPos;
     if (this._calloutCooldown > 0) this._calloutCooldown = Math.max(0, this._calloutCooldown - clampedDt);
 
     if (this._talkingTimer > 0) {
@@ -2080,9 +2202,12 @@ export class NpcHydrator {
         group.playerDriven = false;
         const prevYaw = wagon.yaw;
         const targetYaw = Math.atan2(group.dirX, group.dirZ);
-        wagon.position.x = THREE.MathUtils.lerp(wagon.position.x, group.x, Math.min(1, clampedDt * 5.0));
-        wagon.position.z = THREE.MathUtils.lerp(wagon.position.z, group.z, Math.min(1, clampedDt * 5.0));
-        wagon.yaw += shortestAngleDelta(wagon.yaw, targetYaw) * Math.min(1, clampedDt * 4.0);
+        wagon.position.x = THREE.MathUtils.lerp(wagon.position.x, group.x, Math.min(1, clampedDt * 3.8));
+        wagon.position.z = THREE.MathUtils.lerp(wagon.position.z, group.z, Math.min(1, clampedDt * 3.8));
+        // Smooth gradual turn-rate cap so caravan wagons glide through road curves instead of snapping!
+        const yawDiff = shortestAngleDelta(wagon.yaw, targetYaw);
+        const maxWagonTurn = 1.25 * clampedDt;
+        wagon.yaw += THREE.MathUtils.clamp(yawDiff * Math.min(1, clampedDt * 2.8), -maxWagonTurn, maxWagonTurn);
         wagonTurnVel = clampedDt > 0.0001 ? shortestAngleDelta(prevYaw, wagon.yaw) / clampedDt : 0;
         wagon.steerAngle = THREE.MathUtils.clamp(wagonTurnVel * 0.45, -0.35, 0.35);
 
@@ -2360,6 +2485,186 @@ export class NpcHydrator {
         ent.activityLabel = 'Looking toward commotion';
         ent.y = this.getSupportHeight(ent.x, ent.z, ent.y + 0.55);
         if (ent.investigateTimer <= 0) ent.investigatePos = null;
+      } else if (ent.mode === 'player_crew' && this.herdSim) {
+        // --- HIRED PLAYER COWBOY AI (Flanking, Smooth Grazing Orbit, Stray Fetching, Go/Stay & Rustler Defense!) ---
+        let crewOutlaw = null;
+        if (ent.isArmed) {
+          let bestODist = 46;
+          for (const other of this.active.values()) {
+            if (other.isDead || other.id === ent.id) continue;
+            if (other.group?.kind === GROUP_KIND.OUTLAW || other.ambushOnly) {
+              const od = Math.hypot(other.x - ent.x, other.z - ent.z);
+              if (od < bestODist) {
+                bestODist = od;
+                crewOutlaw = other;
+              }
+            }
+          }
+        }
+
+        if (crewOutlaw) {
+          const toOutlawYaw = Math.atan2(crewOutlaw.x - ent.x, crewOutlaw.z - ent.z);
+          ent.yaw += shortestAngleDelta(ent.yaw, toOutlawYaw) * Math.min(1, clampedDt * 7.5);
+          ent.speed = THREE.MathUtils.lerp(ent.speed, 0, Math.min(1, clampedDt * 6.0));
+          if (ent.isArmed && ent.drawState === 'holstered') this._requestNpcDraw(ent);
+          const readyDef = !ent.isArmed || ent.drawState === 'ready';
+          ent.rig.setAimingPose(readyDef, ent.weaponId !== 'revolver_colt');
+          ent.activityLabel = readyDef ? 'Defending your herd from rustlers!' : 'Drawing iron against rustlers...';
+          if (readyDef) {
+            ent.fireCooldown = (ent.fireCooldown || 0) - clampedDt;
+            if (ent.fireCooldown <= 0) {
+              ent.fireCooldown = 1.7 + Math.random() * 1.1;
+              ent.muzzleFlashTimer = 0.085;
+              if (Math.random() < 0.48) {
+                this.applyNpcBallisticHit(
+                  crewOutlaw,
+                  { damage: 28, isFatal: false, bleedRate: 2.4 },
+                  { x: ent.x, z: ent.z },
+                  { isPlayerShot: false }
+                );
+              }
+            }
+          }
+          ent.y = this.getSupportHeight(ent.x, ent.z, ent.y + 0.65);
+        } else if (ent.id === this._talkingNpcId && distToPlayer < 6.0) {
+          ent.speed = THREE.MathUtils.lerp(ent.speed, 0, Math.min(1, clampedDt * 8.0));
+          const toPlayerYaw = Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z);
+          ent.yaw += shortestAngleDelta(ent.yaw, toPlayerYaw) * Math.min(1, clampedDt * 6.5);
+          ent.y = this.getSupportHeight(ent.x, ent.z, ent.y + 0.65);
+          ent.activityLabel = 'Listening to Trail Boss';
+        } else {
+          if (ent.isArmed && ent.drawState === 'ready') this._requestNpcHolster(ent);
+          ent.rig.setAimingPose(false, false);
+
+          const pHerd = this.herdSim.getPlayerHerd();
+          const hasCattle = pHerd && pHerd.animals.some((a) => !a.dead);
+          const anchorX = hasCattle ? pHerd.x : playerPos.x;
+          const anchorZ = hasCattle ? pHerd.z : playerPos.z;
+          const indiv = this.herdSim.cowboyOrders.get(ent.id) || null;
+          const cOrder = this.herdSim.crewOrder || CREW_ORDER.FLANK;
+          const crewIdx = ent.crewIdx || 0;
+          const totalCrew = Math.max(1, this.herdSim.hiredCowboyIds.length);
+
+          let tx = anchorX;
+          let tz = anchorZ;
+          let maxSpd = 6.8;
+          let maxTurn = 2.3;
+          let isSmoothOrbit = false;
+
+          if (indiv && indiv.order === INDIVIDUAL_ORDER.FETCH_STRAY) {
+            const strayEnt = this.herdHydrator?.getAnimalEntityById?.(indiv.targetAnimalId);
+            if (!strayEnt || strayEnt.record.dead || (!strayEnt.stray && Math.hypot(strayEnt.x - anchorX, strayEnt.z - anchorZ) < 15)) {
+              this.herdSim.clearIndividualCowboyOrder(ent.id);
+            } else {
+              // Ride PAST the stray relative to herd center to pressure & turn it back home!
+              const odx = strayEnt.x - anchorX;
+              const odz = strayEnt.z - anchorZ;
+              const olen = Math.hypot(odx, odz) || 1;
+              tx = strayEnt.x + (odx / olen) * 5.8;
+              tz = strayEnt.z + (odz / olen) * 5.8;
+              maxSpd = 10.6;
+              ent.activityLabel = `Fetching stray (${strayEnt.record.coatLabel || 'Longhorn'})`;
+            }
+          } else if (indiv && indiv.order === INDIVIDUAL_ORDER.STAY) {
+            isSmoothOrbit = true;
+            const cx = indiv.targetX ?? ent.x;
+            const cz = indiv.targetZ ?? ent.z;
+            ent.orbitAngle = (ent.orbitAngle || 0) + 0.16 * clampedDt;
+            tx = cx + Math.cos(ent.orbitAngle) * 12.0;
+            tz = cz + Math.sin(ent.orbitAngle) * 12.0;
+            maxSpd = 3.2;
+            maxTurn = 1.65;
+            ent.activityLabel = 'Holding position (Circling)';
+          } else if (indiv && indiv.order === INDIVIDUAL_ORDER.GO) {
+            tx = indiv.targetX ?? (playerPos.x + playerDirX * 26);
+            tz = indiv.targetZ ?? (playerPos.z + playerDirZ * 26);
+            maxSpd = 9.4;
+            ent.activityLabel = 'Riding out on orders';
+            if (Math.hypot(tx - ent.x, tz - ent.z) < 4.5) {
+              this.herdSim.setIndividualCowboyOrder(ent.id, {
+                order: INDIVIDUAL_ORDER.STAY,
+                targetX: tx,
+                targetZ: tz,
+                label: 'Holding Point'
+              });
+            }
+          } else if ((indiv && indiv.order === INDIVIDUAL_ORDER.FOLLOW) || cOrder === CREW_ORDER.RALLY || !hasCattle) {
+            const side = crewIdx % 2 === 0 ? 1 : -1;
+            const row = Math.floor(crewIdx / 2);
+            const rx = -playerDirZ;
+            const rz = playerDirX;
+            tx = playerPos.x + rx * side * (4.2 + row * 1.4) - playerDirX * (4.0 + row * 3.4);
+            tz = playerPos.z + rz * side * (4.2 + row * 1.4) - playerDirZ * (4.0 + row * 3.4);
+            maxSpd = Math.max(6.2, playerSpeed * 1.18);
+            ent.activityLabel = 'Riding escort with you';
+          } else if (cOrder === CREW_ORDER.HOLD) {
+            // Smooth continuous circular grazing orbit around the cattle herd!
+            isSmoothOrbit = true;
+            const orbitR = 16.5;
+            const phaseOffset = (crewIdx / totalCrew) * Math.PI * 2;
+            ent.orbitAngle = (ent.orbitAngle || phaseOffset) + 0.15 * clampedDt;
+            tx = anchorX + Math.cos(ent.orbitAngle) * orbitR;
+            tz = anchorZ + Math.sin(ent.orbitAngle) * orbitR;
+            maxSpd = 3.4;
+            maxTurn = 1.65;
+            ent.activityLabel = 'Circling grazing herd';
+          } else if (cOrder === CREW_ORDER.GATHER) {
+            const strays = this.herdHydrator?.getActiveStrays?.('player_herd') || [];
+            if (strays.length > 0) {
+              const st = strays[crewIdx % strays.length];
+              const odx = st.x - anchorX;
+              const odz = st.z - anchorZ;
+              const olen = Math.hypot(odx, odz) || 1;
+              tx = st.x + (odx / olen) * 5.5;
+              tz = st.z + (odz / olen) * 5.5;
+              maxSpd = 9.8;
+              ent.activityLabel = 'Rounding up strays';
+            } else {
+              const orbitR = 15.0;
+              ent.orbitAngle = (ent.orbitAngle || (crewIdx * 1.5)) + 0.14 * clampedDt;
+              tx = anchorX + Math.cos(ent.orbitAngle) * orbitR;
+              tz = anchorZ + Math.sin(ent.orbitAngle) * orbitR;
+              maxSpd = 3.6;
+              isSmoothOrbit = true;
+              ent.activityLabel = 'Patrolling herd perimeter';
+            }
+          } else {
+            // Default CREW_ORDER.FLANK: ride left wing, right wing & rear drag around the herd!
+            const fDirX = pHerd?.dirX || playerDirX || 0;
+            const fDirZ = pHerd?.dirZ || playerDirZ || 1;
+            const fLen = Math.hypot(fDirX, fDirZ) || 1;
+            const fx = fDirX / fLen;
+            const fz = fDirZ / fLen;
+            const rx = -fz;
+            const rz = fx;
+            if (crewIdx === 0) { tx = anchorX + rx * 14.0 + fx * 1.5; tz = anchorZ + rz * 14.0 + fz * 1.5; ent.activityLabel = 'Flanking right wing'; }
+            else if (crewIdx === 1) { tx = anchorX - rx * 14.0 + fx * 1.5; tz = anchorZ - rz * 14.0 + fz * 1.5; ent.activityLabel = 'Flanking left wing'; }
+            else if (crewIdx === 2) { tx = anchorX - fx * 14.5; tz = anchorZ - fz * 14.5; ent.activityLabel = 'Riding rear drag'; }
+            else {
+              const s = crewIdx % 2 === 0 ? 1 : -1;
+              tx = anchorX + rx * s * 16.0 - fx * 9.0;
+              tz = anchorZ + rz * s * 16.0 - fz * 9.0;
+              ent.activityLabel = 'Riding flank swing';
+            }
+            maxSpd = Math.max(5.5, playerSpeed * 1.15);
+          }
+
+          const dx = tx - ent.x;
+          const dz = tz - ent.z;
+          const d = Math.hypot(dx, dz);
+          const desiredSpd = isSmoothOrbit ? Math.min(maxSpd, Math.max(2.1, d * 0.9)) : (d > 1.2 ? Math.min(maxSpd, Math.max(2.2, d * 0.85)) : 0);
+          ent.speed = THREE.MathUtils.lerp(ent.speed, desiredSpd, Math.min(1, clampedDt * 4.2));
+          if (d > 0.35) {
+            const desiredYaw = Math.atan2(dx, dz);
+            const delta = shortestAngleDelta(ent.yaw, desiredYaw);
+            const maxStep = maxTurn * clampedDt;
+            ent.yaw += THREE.MathUtils.clamp(delta * Math.min(1, clampedDt * 4.5), -maxStep, maxStep);
+            const step = Math.min(d, ent.speed * clampedDt);
+            ent.x += Math.sin(ent.yaw) * step;
+            ent.z += Math.cos(ent.yaw) * step;
+          }
+          ent.y = this.getSupportHeight(ent.x, ent.z, ent.y + 0.65);
+        }
       } else if (ent.mode === 'roaming' && ent.group) {
         // --- ROAMING GROUP MOVEMENT (Caravans, Merchants, Native Patrols, Cowboys, Miners, Marshals, Outlaws) ---
         const isWagonKind = ent.group.kind === GROUP_KIND.CARAVAN || ent.group.kind === GROUP_KIND.MERCHANT;
@@ -2408,6 +2713,32 @@ export class NpcHydrator {
               }
             }
           }
+        } else if (ent.group.kind === GROUP_KIND.COWBOYS && (ent.group.mode === 'grazing' || (ent.group.mode === 'camp' && ent.memberIdx === 0))) {
+          // Smooth continuous parametric night-herd / midday grazing orbit around the cattle herd!
+          const orbitR = 16.5;
+          const count = Math.max(1, ent.group.memberIds.length);
+          const basePhase = (ent.memberIdx / count) * Math.PI * 2;
+          ent.orbitAngle = (ent.orbitAngle || basePhase) + 0.14 * clampedDt;
+          const tx = ent.group.x + Math.cos(ent.orbitAngle) * orbitR;
+          const tz = ent.group.z + Math.sin(ent.orbitAngle) * orbitR;
+          const dx = tx - ent.x;
+          const dz = tz - ent.z;
+          const d = Math.hypot(dx, dz);
+          const desiredSpd = Math.min(3.6, Math.max(2.0, d * 0.85));
+          ent.speed = THREE.MathUtils.lerp(ent.speed, desiredSpd, Math.min(1, clampedDt * 3.8));
+          if (d > 0.3) {
+            const desiredYaw = Math.atan2(dx, dz);
+            const delta = shortestAngleDelta(ent.yaw, desiredYaw);
+            const maxStep = 1.6 * clampedDt;
+            ent.yaw += THREE.MathUtils.clamp(delta * Math.min(1, clampedDt * 4.0), -maxStep, maxStep);
+            const step = Math.min(d, ent.speed * clampedDt);
+            ent.x += Math.sin(ent.yaw) * step;
+            ent.z += Math.cos(ent.yaw) * step;
+          }
+          ent.y = this.getSupportHeight(ent.x, ent.z, ent.y + 0.65);
+          ent.activityLabel = ent.group.mode === 'camp'
+            ? `Riding night-herd watch (${ent.group.name})`
+            : `Circling grazing herd (${ent.group.name})`;
         } else if (ent.group.mode === 'camp') {
           // Camped off the side of the trail: sit around the campfire facing the warm flames!
           const fireX = ent.group.campX !== undefined ? ent.group.campX : ent.group.x;
@@ -2455,13 +2786,18 @@ export class NpcHydrator {
 
           if (d > 0.25) {
             const desiredYaw = Math.atan2(dx, dz);
-            ent.yaw += shortestAngleDelta(ent.yaw, desiredYaw) * Math.min(1, clampedDt * 5.5);
+            // Gradual angular turn-rate cap so mounted cowboys, escorts & patrols arc smoothly into turns!
+            const delta = shortestAngleDelta(ent.yaw, desiredYaw);
+            const maxTurn = (ent.horseRig ? 2.15 : 4.2) * clampedDt;
+            ent.yaw += THREE.MathUtils.clamp(delta * Math.min(1, clampedDt * 4.2), -maxTurn, maxTurn);
             const step = Math.min(d, ent.speed * clampedDt);
             ent.x += Math.sin(ent.yaw) * step;
             ent.z += Math.cos(ent.yaw) * step;
           } else {
             const grpYaw = Math.atan2(ent.group.dirX, ent.group.dirZ);
-            ent.yaw += shortestAngleDelta(ent.yaw, grpYaw) * Math.min(1, clampedDt * 4.0);
+            const delta = shortestAngleDelta(ent.yaw, grpYaw);
+            const maxTurn = (ent.horseRig ? 1.85 : 3.6) * clampedDt;
+            ent.yaw += THREE.MathUtils.clamp(delta * Math.min(1, clampedDt * 3.5), -maxTurn, maxTurn);
           }
           ent.y = this.getSupportHeight(ent.x, ent.z, ent.y + 0.65);
           ent.activityLabel = `${ent.group.name} (${Math.round(ent.group.progress * 100)}%)`;

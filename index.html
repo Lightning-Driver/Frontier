@@ -2425,6 +2425,127 @@
           display: none;
         }
       }
+
+      /* Reticle 45m Cowboy / Stray Target Pill */
+      #reticle-target-pill {
+        position: fixed;
+        top: calc(50% + 26px);
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 5px 12px;
+        border-radius: 999px;
+        background: rgba(16, 12, 8, 0.80);
+        border: 1px solid rgba(241, 198, 129, 0.48);
+        color: #f6ead4;
+        font-size: 11.5px;
+        line-height: 1.25;
+        text-align: center;
+        pointer-events: none;
+        display: none;
+        z-index: 9;
+        backdrop-filter: blur(4px);
+      }
+      #reticle-target-pill.visible { display: block; }
+      #reticle-target-pill .rtp-title { font-weight: 700; color: #f6cf8a; }
+      #reticle-target-pill .rtp-sub { font-size: 10.5px; color: rgba(244, 234, 216, 0.82); }
+
+      /* Zero-Pause Mounted Crew Command Bar ([Z] + [1]-[4]) */
+      #crew-order-bar {
+        position: fixed;
+        bottom: 118px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: rgba(18, 13, 9, 0.88);
+        border: 1px solid rgba(241, 198, 129, 0.48);
+        border-radius: 10px;
+        padding: 8px 12px;
+        color: #f4ead8;
+        font-size: 12px;
+        z-index: 12;
+        display: none;
+        min-width: 390px;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+        backdrop-filter: blur(6px);
+      }
+      #crew-order-bar.visible { display: block; }
+      #crew-order-title {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: #f1c681;
+        margin-bottom: 6px;
+        font-weight: 700;
+      }
+      #crew-order-slots {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .crew-order-slot {
+        flex: 1 1 auto;
+        padding: 5px 8px;
+        border-radius: 6px;
+        background: rgba(255, 235, 200, 0.08);
+        border: 1px solid rgba(241, 198, 129, 0.25);
+        color: #f6ead4;
+        font-size: 11.5px;
+        white-space: nowrap;
+      }
+      .crew-order-slot kbd {
+        display: inline-block;
+        padding: 1px 5px;
+        margin-right: 4px;
+        border-radius: 4px;
+        background: rgba(241, 198, 129, 0.24);
+        color: #ffe0a3;
+        font-weight: 700;
+        font-size: 10.5px;
+      }
+
+      /* Wild Horse Break-In Balance Bar */
+      #tame-minigame {
+        position: fixed;
+        bottom: 162px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 340px;
+        background: rgba(16, 12, 8, 0.88);
+        border: 1px solid rgba(241, 198, 129, 0.55);
+        border-radius: 10px;
+        padding: 10px 14px;
+        color: #f4ead8;
+        z-index: 14;
+        display: none;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+      }
+      #tame-minigame.visible { display: block; }
+      #tame-title { font-size: 12px; font-weight: 700; color: #f6cf8a; margin-bottom: 6px; display: flex; justify-content: space-between; }
+      .tame-track {
+        position: relative;
+        height: 16px;
+        background: rgba(255, 255, 255, 0.12);
+        border-radius: 999px;
+        overflow: hidden;
+      }
+      #tame-zone {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        background: rgba(78, 214, 124, 0.52);
+        border-left: 2px solid #8cffb0;
+        border-right: 2px solid #8cffb0;
+      }
+      #tame-cursor {
+        position: absolute;
+        top: -2px;
+        bottom: -2px;
+        width: 6px;
+        margin-left: -3px;
+        background: #fff4d2;
+        border-radius: 3px;
+        box-shadow: 0 0 8px #ffe49c;
+      }
+      .tame-hint { font-size: 10.5px; color: rgba(244, 234, 216, 0.82); margin-top: 6px; text-align: center; }
     </style>
   </head>
   <body>
@@ -2596,15 +2717,29 @@
       <div class="wc-slots" id="hud-weapon-slots"></div>
     </div>
     <div id="panning-minigame"></div>
+    <div id="reticle-target-pill"></div>
+    <div id="crew-order-bar">
+      <div id="crew-order-title">Crew Orders (Press 1–4 · Z Close)</div>
+      <div id="crew-order-slots"></div>
+    </div>
+    <div id="tame-minigame">
+      <div id="tame-title"><span>Wild Mustang Break-In</span><span id="tame-progress">0 / 3</span></div>
+      <div class="tame-track">
+        <div id="tame-zone"></div>
+        <div id="tame-cursor"></div>
+      </div>
+      <div class="tame-hint">Tap <strong>[SPACE]</strong> when the marker enters the green balance zone!</div>
+    </div>
 
     <div id="hud-bottom">
       <kbd>WASD</kbd> Move &nbsp;·&nbsp;
-      <kbd>E</kbd> Interact / Talk &nbsp;·&nbsp;
+      <kbd>E</kbd> Interact &nbsp;·&nbsp;
       <kbd>1</kbd>-<kbd>3</kbd> Guns &nbsp;·&nbsp;
-      <kbd>RMB</kbd> Aim &nbsp;·&nbsp;
+      <kbd>L</kbd>/<kbd>K</kbd> Lasso/Yank &nbsp;·&nbsp;
+      <kbd>Z</kbd> Crew &nbsp;·&nbsp;
       <kbd>C</kbd> Holdup &nbsp;·&nbsp;
-      <kbd>T</kbd> Horse / Steal &nbsp;·&nbsp;
-      <kbd>I</kbd> Satchel &nbsp;·&nbsp;
+      <kbd>T</kbd> Horse &nbsp;·&nbsp;
+      <kbd>I</kbd> Pack &nbsp;·&nbsp;
       <kbd>M</kbd> Map
     </div>
 
