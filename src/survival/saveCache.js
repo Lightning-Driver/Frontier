@@ -84,7 +84,7 @@ export function saveRunCache({
   locationTitle = 'The Frontier',
   onboardingDone = false
 }) {
-  if (!survivalState || survivalState.isDead || !controller || controller.isInPortraitMode()) {
+  if (!survivalState || survivalState.isDead || !controller || controller.isInCreator()) {
     return false;
   }
   try {
@@ -136,17 +136,27 @@ export function applyRunCache(saved, {
 }) {
   if (!saved || saved.survival?.isDead) return false;
 
-  // 1. Character & Horse Appearance
+  // 1. Survival Vitals, Inventory, Carry Rigs, Wardrobe & Chronicle (restore before outfit check!)
+  if (saved.survival && survivalState) {
+    survivalState.fromSaveData(saved.survival);
+  }
+
+  // 2. Character & Horse Appearance (strip any unowned try-on clothing if reloaded inside Fitting Room)
   if (saved.characterTraits && characterRig) {
-    characterRig.applyTraits(sanitizeCharacterTraits(saved.characterTraits));
+    const cleanTraits = sanitizeCharacterTraits(saved.characterTraits);
+    if (survivalState && cleanTraits.outfit) {
+      for (const slot of Object.keys(cleanTraits.outfit)) {
+        if (slot === 'preset' || slot === 'label' || slot.endsWith('Color')) continue;
+        const val = cleanTraits.outfit[slot];
+        if (val && val !== 'none' && !survivalState.ownsClothing(slot, val)) {
+          cleanTraits.outfit[slot] = 'none';
+        }
+      }
+    }
+    characterRig.applyTraits(cleanTraits);
   }
   if (saved.horseTraits && horseRig) {
     horseRig.applyTraits(sanitizeHorseTraits(saved.horseTraits));
-  }
-
-  // 2. Survival Vitals, Inventory, Carry Rigs, Wardrobe & Chronicle
-  if (saved.survival && survivalState) {
-    survivalState.fromSaveData(saved.survival);
   }
 
   // 3. Combat Chambers

@@ -503,6 +503,8 @@ export function createCombatSystem({
     } else if (res.from === 'scabbard') {
       dTime = 1.08;
     }
+    const handPenalty = survivalState.getHandImpairmentFactor ? survivalState.getHandImpairmentFactor() : 0;
+    dTime *= (1.0 + handPenalty * 0.45);
     holsteringTimer = 0;
     holsteringWeaponId = null;
     drawTotal = dTime;
@@ -611,13 +613,15 @@ export function createCombatSystem({
     isAiming = false;
     reloadShellSoundPlayed = false;
 
+    const handPenalty = survivalState.getHandImpairmentFactor ? survivalState.getHandImpairmentFactor() : 0;
+    const reloadMult = 1.0 + handPenalty * 0.55;
     if (spec.reloadMode === 'break_action') {
-      reloadTotal = spec.reloadStepTime;
-      reloadTimer = spec.reloadStepTime;
+      reloadTotal = spec.reloadStepTime * reloadMult;
+      reloadTimer = reloadTotal;
       combatAudio.playAction('shotgun_break');
     } else {
-      reloadTotal = spec.reloadStartDelay + spec.reloadStepTime;
-      reloadTimer = spec.reloadStepTime + spec.reloadStartDelay;
+      reloadTotal = (spec.reloadStartDelay + spec.reloadStepTime) * reloadMult;
+      reloadTimer = reloadTotal;
       combatAudio.playAction('hammer_cock');
     }
     return true;
@@ -706,10 +710,12 @@ export function createCombatSystem({
     camera.getWorldDirection(_tmpB);
     spawnSmoke(_tmpA, _tmpB, spec.smokeCount);
 
-    // Compute dynamic spread (ADS tightens, moving/mounted widens)
+    // Compute dynamic spread (ADS tightens, moving/mounted, arm trauma, hand frostbite & heatstroke widen)
     const moveSpd = controller._lastHorizontalSpeed || 0;
     const movePenalty = Math.min(0.018, moveSpd * 0.0022);
-    const spread = THREE.MathUtils.lerp(spec.spreadHip, spec.spreadAds, adsAlpha) + movePenalty;
+    const handPenalty = survivalState.getHandImpairmentFactor ? survivalState.getHandImpairmentFactor() : 0;
+    const heatSway = ((survivalState.heatExhaustion || 0) / 100) * 0.012;
+    const spread = THREE.MathUtils.lerp(spec.spreadHip, spec.spreadAds, adsAlpha) + movePenalty + handPenalty * 0.024 + heatSway;
 
     // Fire 1 slug (Revolver / Rifle) or 8 buckshot pellets (Coach Shotgun)!
     const npcHitAccum = new Map();

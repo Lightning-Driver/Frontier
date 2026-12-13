@@ -165,7 +165,7 @@ let onboardingStarted = Boolean(savedRun?.onboardingDone);
 let cacheSaveAccum = 0;
 
 function persistRunNow() {
-  if (survivalState.isDead || controller.isInPortraitMode()) return false;
+  if (survivalState.isDead || controller.isInCreator()) return false;
   return saveRunCache({
     characterRig,
     horseRig,
@@ -384,7 +384,8 @@ controller.isGameplayBlocked = () =>
   hud.isWantedBoardOpen?.() ||
   survivalUI.isAnyModalOpen();
 controller.getStaminaRatio = () => survivalState.stamina / 100;
-controller.hasLimp = () => survivalState.limpTimer > 0;
+controller.getLegImpairment = () => survivalState.getLegImpairmentFactor(Boolean(combat.getEquippedWeaponSpec()?.twoHanded));
+controller.hasLimp = () => controller.getLegImpairment() > 0.35;
 controller.isWeaponArmed = () => combat.isArmed();
 controller.isWeaponAiming = () => combat.isAiming();
 controller.onHorseFollowToast = (msg, tone) => survivalState.pushToast(msg, tone);
@@ -526,6 +527,49 @@ controller.getExtraInteractionPrompt = () => {
       }
     };
   }
+  // 4. Wilderness Natural Foraging (Deadfall Branches for Campfires/Splints/Crutches & Wild Yarrow/Sage Herbs!)
+  if (!controller.isMounted && !controller.activeWagon && !survivalState.isIndoors && survivalState.lastTelemetry.waterDepth <= 0.25) {
+    const px = controller.position.x;
+    const pz = controller.position.z;
+    const mw = getMacroWorld();
+    const plateau = mw.querySettlementPlateau?.(px, pz);
+    const inTownCore = Boolean(plateau && plateau.inside);
+    if (!inTownCore && px < mw.getCoastlineX(pz) - 5) {
+      const cx = Math.floor(px / 16);
+      const cz = Math.floor(pz / 16);
+      const hash = Math.abs((cx * 73856093) ^ (cz * 19349663)) % 100;
+      const biomeId = survivalState.lastTelemetry.biomeId || 'easternSeaboard';
+      const nearRiver = Boolean(mw.queryRiver(px, pz)?.dist < 28);
+      let forageKind = null;
+      if (nearRiver || biomeId === 'denseForest' || biomeId === 'mountainRidges') {
+        forageKind = hash < 68 ? 'wood' : (hash < 92 ? 'herbs' : null);
+      } else if (biomeId === 'rollingBorderlands' || biomeId === 'easternSeaboard') {
+        forageKind = hash < 48 ? 'wood' : (hash < 86 ? 'herbs' : null);
+      } else if (biomeId === 'greatPlains') {
+        forageKind = hash < 34 ? 'wood' : (hash < 82 ? 'herbs' : null);
+      } else if (biomeId === 'redRockMesas') {
+        forageKind = hash < 28 ? 'wood' : (hash < 64 ? 'herbs' : null);
+      }
+      if (forageKind) {
+        const cellKey = `${forageKind}:${cx}:${cz}`;
+        const prevTs = survivalState._forageCooldowns.get(cellKey) || 0;
+        if (Date.now() - prevTs >= 55000) {
+          const isWood = forageKind === 'wood';
+          return {
+            key: 'E',
+            text: isWood
+              ? 'Forage Deadfall Branches (Campfire Fuel · Field Splint · Crutch)'
+              : 'Forage Wild Yarrow & Sage (Herbal Poultice · Salve · Compress)',
+            onTrigger: () => {
+              const res = survivalState.forageWilderness(forageKind, cellKey);
+              if (res.ok) audio.foley.playConsumeSound?.('eat');
+              else if (res.reason) survivalState.pushToast(res.reason, 'info');
+            }
+          };
+        }
+      }
+    }
+  }
   return null;
 };
 
@@ -634,10 +678,14 @@ hud.bindPauseSettings({
     const ok = persistRunNow();
     if (ok) survivalState.pushToast('Progress cached — safe to reload anytime.', 'good');
     return ok;
+  },
+  onNewRun: () => {
+    clearRunCache();
+    window.location.reload();
   }
 });
 
-// Immediately wipe run cache on Permadeath (No Mercy), and cache on tab close / visibility hide
+// Immediately wipe run cache on Permadeath (No Mercy), and cache immediately on purchases / tab close
 let _debouncedSaveTimer = null;
 survivalState.onChange((st) => {
   if (st.isDead) {
@@ -648,12 +696,35 @@ survivalState.onChange((st) => {
   _debouncedSaveTimer = setTimeout(() => {
     _debouncedSaveTimer = null;
     persistRunNow();
-  }, 1200);
+  }, 100);
 });
 window.addEventListener('beforeunload', () => persistRunNow());
+window.addEventListener('pagehide', () => persistRunNow());
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') persistRunNow();
 });
+
+// Auto-resume living cached run immediately on reload so players never lose progress
+if (savedRun) {
+  const resumed = applyRunCache(savedRun, {
+    characterRig,
+    horseRig,
+    controller,
+    survivalState,
+    lighting,
+    npcSim,
+    combat,
+    terrainStreamer,
+    worldFeatures
+  });
+  if (resumed) {
+    characterCreator.dismissForResume();
+    survivalState.pushToast(
+      `Welcome back, ${characterRig.traits?.name || 'Traveler'} — resumed Day ${Math.floor(survivalState.daysSurvived)} in ${savedRun.locationTitle || 'the frontier'}.`,
+      'good'
+    );
+  }
+}
 
 // Resize handling (keeps creator frustum framing aligned cleanly)
 window.addEventListener('resize', () => {
@@ -776,7 +847,7 @@ function animate() {
   audio.update(dt, { controller, lighting });
 
   // Periodic Permadeath-safe run cache autosave (every ~5s while alive in gameplay)
-  if (!survivalState.isDead && !controller.isInPortraitMode()) {
+  if (!survivalState.isDead && !controller.isInCreator()) {
     cacheSaveAccum += dt;
     if (cacheSaveAccum >= 5.0) {
       cacheSaveAccum = 0;

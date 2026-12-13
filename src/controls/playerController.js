@@ -198,6 +198,7 @@ export class PlayerController {
     this.isGameplayBlocked = null;
     this.getStaminaRatio = null;
     this.hasLimp = null;
+    this.getLegImpairment = null;
     this.isWeaponArmed = null;
     this.isWeaponAiming = null;
 
@@ -2191,7 +2192,8 @@ export class PlayerController {
     const prevX = this.position.x;
     const prevZ = this.position.z;
     const hasStamina = this.getStaminaRatio ? this.getStaminaRatio() > 0.04 : true;
-    const isLimping = this.hasLimp ? this.hasLimp() : false;
+    const legImpair = this.getLegImpairment ? this.getLegImpairment() : (this.hasLimp?.() ? 0.65 : 0);
+    const isLimping = legImpair > 0.35;
     this._isSprinting = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && hasStamina && !isLimping;
 
     // Gentle wading drag + downstream river current displacement when standing in flowing river water
@@ -2204,7 +2206,8 @@ export class PlayerController {
 
     if (move.lengthSq() > 0 && !this.isGameplayBlocked?.()) {
       move.normalize();
-      const baseSpeed = this._isSprinting ? this.sprintSpeed : (isLimping ? this.walkSpeed * 0.68 : this.walkSpeed);
+      const legSpeedMult = 1.0 - legImpair * 0.44;
+      const baseSpeed = this._isSprinting ? this.sprintSpeed * (1.0 - legImpair * 0.3) : this.walkSpeed * legSpeedMult;
       const wadeMult = 1.0 - riverDepthFrac * 0.32;
       const speed = (this.isLeadingHorse ? Math.min(baseSpeed, 4.9) : baseSpeed) * wadeMult;
       const stepX = move.x * speed * dt;

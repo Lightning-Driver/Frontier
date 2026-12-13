@@ -95,6 +95,11 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
   const locBannerEyebrow = document.getElementById('loc-banner-eyebrow');
   const locBannerTitle = document.getElementById('loc-banner-title');
   const locBannerSub = document.getElementById('loc-banner-sub');
+  const f3Panel = document.getElementById('f3-debug-panel');
+  const f3Fps = document.getElementById('f3-fps');
+  const f3Body = document.getElementById('f3-debug-body');
+  let f3Visible = false;
+  let f3Accum = 0;
   let locBannerTimer = 0;
   let lastBannerTitle = 'Port Merrick';
   const topoMap = createTopoMap(controller, npcSim);
@@ -706,6 +711,7 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
   const overlayResumeBtn = document.getElementById('overlay-resume-btn');
   const overlaySaveStatus = document.getElementById('overlay-save-status');
   const btnSaveNow = document.getElementById('btn-save-now');
+  const btnNewRun = document.getElementById('btn-new-run');
   const btnUnstuckTrail = document.getElementById('btn-unstuck-trail');
   const setSensSlider = document.getElementById('set-sens-slider');
   const setSensVal = document.getElementById('set-sens-val');
@@ -749,7 +755,8 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
     onVolumeChange: null,
     onQualityChange: null,
     onUnstuck: null,
-    onSaveNow: null
+    onSaveNow: null,
+    onNewRun: null
   };
 
   setSensSlider?.addEventListener('input', () => {
@@ -781,6 +788,12 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
     const ok = pauseCallbacks.onSaveNow?.();
     if (overlaySaveStatus) {
       overlaySaveStatus.textContent = ok ? '✓ Saved Just Now' : '● Progress Auto-Cached';
+    }
+  });
+  btnNewRun?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (window.confirm('Discard your current saved run and start a brand-new traveler in Port Merrick?')) {
+      pauseCallbacks.onNewRun?.();
     }
   });
 
@@ -889,6 +902,15 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
 
   window.addEventListener('keydown', (e) => {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
+    if (e.code === 'F3' && !e.repeat) {
+      e.preventDefault();
+      f3Visible = !f3Visible;
+      if (f3Panel) {
+        f3Panel.classList.toggle('visible', f3Visible);
+        f3Panel.setAttribute('aria-hidden', f3Visible ? 'false' : 'true');
+      }
+      return;
+    }
     if (controller.isInPortraitMode() || controller.isTransitioning()) return;
     if (e.code === 'KeyM') {
       topoMap.toggle();
@@ -970,12 +992,13 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
   document.body.appendChild(contractBadge);
 
   return {
-    bindPauseSettings({ initial = null, onSensitivityChange = null, onVolumeChange = null, onQualityChange = null, onUnstuck = null, onSaveNow = null } = {}) {
+    bindPauseSettings({ initial = null, onSensitivityChange = null, onVolumeChange = null, onQualityChange = null, onUnstuck = null, onSaveNow = null, onNewRun = null } = {}) {
       pauseCallbacks.onSensitivityChange = onSensitivityChange;
       pauseCallbacks.onVolumeChange = onVolumeChange;
       pauseCallbacks.onQualityChange = onQualityChange;
       pauseCallbacks.onUnstuck = onUnstuck;
       pauseCallbacks.onSaveNow = onSaveNow;
+      pauseCallbacks.onNewRun = onNewRun;
       if (initial) {
         if (setSensSlider && Number.isFinite(initial.mouseSensitivity)) {
           setSensSlider.value = initial.mouseSensitivity.toFixed(2);
@@ -1022,6 +1045,42 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
         frames = 0;
         fpsAccum = 0;
         devFps.textContent = `${currentFps} FPS`;
+        if (f3Fps) f3Fps.textContent = `${currentFps} FPS`;
+      }
+
+      // F3 Survival, Temperature, Wetness & Hitbox Frostbite Debug Telemetry (throttled ~6 Hz)
+      if (f3Visible && f3Body && dialogueDeps.survivalState) {
+        f3Accum += dt;
+        if (f3Accum >= 0.16) {
+          f3Accum = 0;
+          const sv = dialogueDeps.survivalState;
+          const tel = sv.lastTelemetry || {};
+          const zp = tel.zoneProtection || { head: 0, hands: 0, torso: 0, feet: 0 };
+          const fb = sv.frostbite || { head: 0, hands: 0, torso: 0, feet: 0 };
+          const p = controller.position;
+          const wetRateStr = sv.wetnessRate > 0.01
+            ? `+${sv.wetnessRate.toFixed(1)}/s (Soaking)`
+            : (sv.wetnessRate < -0.01 ? `${sv.wetnessRate.toFixed(1)}/s (Drying)` : '0.0/s');
+          const legPen = Math.round((sv.getLegImpairmentFactor?.(Boolean(dialogueDeps.combat?.getEquippedWeaponSpec?.()?.twoHanded)) || 0) * 100);
+          const handPen = Math.round((sv.getHandImpairmentFactor?.() || 0) * 100);
+          f3Body.innerHTML =
+            `<div class="f3-sec">Climate &amp; Wetness</div>` +
+            `Biome: ${tel.biomeName || 'Frontier'} · Elev: ${(tel.elevation || 0).toFixed(1)}m<br />` +
+            `Base Amb: ${(tel.baseAmbient || 50).toFixed(1)} · Target: ${sv.ambientTemp.toFixed(1)} · Body: ${sv.bodyTemp.toFixed(1)}<br />` +
+            `Insul: ${(tel.rawInsulation || 0).toFixed(0)} → Eff: ${(tel.effectiveInsulation || 0).toFixed(1)} · Heat Stress: ${sv.heatExhaustion.toFixed(1)}%<br />` +
+            `Wetness: ${sv.wetness.toFixed(1)}% (${wetRateStr})<br />` +
+            `<div class="f3-sec">Hitbox Frostbite (Clothing Shield)</div>` +
+            `Head (Hat/Scarf): ${fb.head.toFixed(1)}% · Shield ${Math.round(zp.head * 100)}%<br />` +
+            `Hands (Gloves):   ${fb.hands.toFixed(1)}% · Shield ${Math.round(zp.hands * 100)}%<br />` +
+            `Torso (Coat):     ${fb.torso.toFixed(1)}% · Shield ${Math.round(zp.torso * 100)}%<br />` +
+            `Feet (Boots):     ${fb.feet.toFixed(1)}% · Shield ${Math.round(zp.feet * 100)}%<br />` +
+            `<div class="f3-sec">Wounds &amp; Functional Penalties</div>` +
+            `Bleed: ${sv.bleeding.toFixed(2)}/s · Leg Frac: ${sv.legFracture.toFixed(0)}%${sv.legSplinted ? ' [SPLINT]' : ''}${sv.hasItem('wooden_crutch') ? ' [CRUTCH]' : ''}<br />` +
+            `Arm Wound: ${sv.armInjury.toFixed(0)}% · Lodged Lead: ${sv.bulletLodged ? 'YES' : 'No'}<br />` +
+            `Move Pen: -${legPen}% · Aim/Reload Pen: +${handPen}%<br />` +
+            `<div class="f3-sec">Water &amp; Position</div>` +
+            `Depth: ${(tel.waterDepth || 0).toFixed(2)}m · River Flow: ${(tel.riverSpeed || 0).toFixed(2)} · Pos: ${p.x.toFixed(0)}, ${p.z.toFixed(0)}`;
+        }
       }
 
       const loc = getCurrentLocationInfo(controller.position);

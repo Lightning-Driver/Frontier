@@ -2873,6 +2873,56 @@
         margin-top: 3px;
         letter-spacing: 0.04em;
       }
+
+      /* Toggleable F3 Survival, Temperature, Wetness & Hitbox Frostbite Debug Telemetry */
+      #f3-debug-panel {
+        position: fixed;
+        top: 14px;
+        right: 16px;
+        width: 320px;
+        background: rgba(12, 10, 8, 0.84);
+        backdrop-filter: blur(6px);
+        border: 1px solid rgba(152, 212, 255, 0.36);
+        border-radius: 10px;
+        padding: 10px 12px;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-size: 11px;
+        line-height: 1.5;
+        color: #e9eff5;
+        z-index: 16;
+        display: none;
+        pointer-events: none;
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+      }
+      #f3-debug-panel.visible { display: block; }
+      #f3-debug-panel .f3-head {
+        display: flex;
+        justify-content: space-between;
+        color: #9cd8ff;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        border-bottom: 1px solid rgba(152, 212, 255, 0.22);
+        padding-bottom: 4px;
+        margin-bottom: 6px;
+      }
+      #f3-debug-panel .f3-sec {
+        color: #f1c681;
+        font-weight: 700;
+        margin-top: 6px;
+        font-size: 10.5px;
+        text-transform: uppercase;
+      }
+      .sv-badge.wet { background: rgba(74, 158, 235, 0.24); border-color: rgba(124, 198, 255, 0.55); color: #b9e4ff; }
+      .sv-badge.frost { background: rgba(114, 194, 255, 0.28); border-color: rgba(164, 224, 255, 0.65); color: #dff5ff; }
+      .sv-badge.heat { background: rgba(235, 134, 48, 0.28); border-color: rgba(255, 178, 92, 0.6); color: #ffd9a8; }
+      .sv-badge.trauma { background: rgba(215, 92, 74, 0.26); border-color: rgba(255, 146, 128, 0.55); color: #ffd2ca; }
+      .triage-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+        gap: 8px;
+        margin-top: 6px;
+      }
     </style>
   </head>
   <body>
@@ -2903,6 +2953,11 @@
       <div class="sub" id="hud-region">Eastern Industrial Port City</div>
       <div class="sub" id="hud-time">07:45 — Morning</div>
       <div class="sub" id="hud-mode">View: 3rd Person (V toggle · ? controls · M map)</div>
+    </div>
+
+    <div id="f3-debug-panel" aria-hidden="true">
+      <div class="f3-head"><span>F3 Survival Telemetry</span><span id="f3-fps">60 FPS</span></div>
+      <div id="f3-debug-body"></div>
     </div>
 
     <div id="dev-panel">
@@ -3013,6 +3068,10 @@
         <div class="sv-badges">
           <span class="sv-badge fire" id="sv-badge-fire">🔥 Warm</span>
           <span class="sv-badge bleed" id="sv-badge-bleed">🩸 Bleeding</span>
+          <span class="sv-badge wet" id="sv-badge-wet" style="display:none;">💧 Wet</span>
+          <span class="sv-badge frost" id="sv-badge-frost" style="display:none;">❄️ Frostbite</span>
+          <span class="sv-badge heat" id="sv-badge-heat" style="display:none;">☀️ Heat</span>
+          <span class="sv-badge trauma" id="sv-badge-injury" style="display:none;">🦴 Fractured</span>
           <span class="sv-badge" id="sv-badge-temp">Comfortable</span>
         </div>
       </div>
@@ -3175,6 +3234,7 @@
               <div class="ctrl-row"><span>Quick-Use Provisions Hotbar</span><span><kbd>4</kbd>–<kbd>8</kbd></span></div>
               <div class="ctrl-row"><span>40 km Topographic Map</span><span><kbd>M</kbd></span></div>
               <div class="ctrl-row"><span>Toggle Sound Mute</span><span><kbd>N</kbd></span></div>
+              <div class="ctrl-row"><span>Survival &amp; Climate Debug</span><span><kbd>F3</kbd></span></div>
               <div class="ctrl-row"><span>Controls &amp; Settings Menu</span><span><kbd>?</kbd> or <kbd>Esc</kbd></span></div>
             </div>
           </div>
@@ -3211,7 +3271,10 @@
         </div>
 
         <div class="overlay-actions">
-          <button type="button" class="topo-btn" id="btn-save-now">Save Run Cache Now</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="topo-btn" id="btn-save-now">Save Run Cache Now</button>
+            <button type="button" class="topo-btn" id="btn-new-run" title="Clear saved run and start a fresh character">New Frontier Life</button>
+          </div>
           <button type="button" class="cta" id="overlay-resume-btn">▶ Resume Frontier</button>
         </div>
       </div>

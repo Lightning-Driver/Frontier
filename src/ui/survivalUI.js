@@ -14,10 +14,10 @@ function el(tag, className = '', text = '') {
 }
 
 const HOTBAR_SLOTS = [
-  { key: '4', label: 'Food',     candidates: ['cooked_pork', 'baked_beans', 'jerky', 'hardtack', 'salted_pork'], fallbackIcon: '🍞' },
+  { key: '4', label: 'Food',     candidates: ['cooked_steak', 'cooked_pork', 'baked_beans', 'jerky', 'hardtack', 'salted_pork'], fallbackIcon: '🍞' },
   { key: '5', label: 'Drink',    candidates: ['campfire_coffee', 'canteen_full', 'whiskey'], fallbackIcon: '💧' },
-  { key: '6', label: 'Medical',  candidates: ['bandage', 'laudanum'], fallbackIcon: '🩹' },
-  { key: '7', label: 'Camp Kit', candidates: ['camp_kit'], fallbackIcon: '🔥' },
+  { key: '6', label: 'Medical',  candidates: ['bandage', 'field_splint', 'warming_salve', 'cooling_compress', 'herbal_poultice', 'laudanum'], fallbackIcon: '🩹' },
+  { key: '7', label: 'Flint Kit', candidates: ['camp_kit'], fallbackIcon: '🔥' },
   { key: '8', label: 'Gold Pan', candidates: ['gold_pan'], fallbackIcon: '🪙', infoOnly: true }
 ];
 
@@ -43,6 +43,10 @@ export function createSurvivalUI({
   const badgeTemp = document.getElementById('sv-badge-temp');
   const badgeBleed = document.getElementById('sv-badge-bleed');
   const badgeFire = document.getElementById('sv-badge-fire');
+  const badgeWet = document.getElementById('sv-badge-wet');
+  const badgeFrost = document.getElementById('sv-badge-frost');
+  const badgeHeat = document.getElementById('sv-badge-heat');
+  const badgeInjury = document.getElementById('sv-badge-injury');
   const hotbarEl = document.getElementById('hud-hotbar');
   const vignetteEl = document.getElementById('wound-vignette');
   const climateVignetteEl = document.getElementById('climate-vignette');
@@ -326,6 +330,76 @@ export function createSurvivalUI({
         : `<span style="color:#a6ebb4;">Clean Record</span>`) +
       ` · Contracts: <strong>${survivalState.contractsCompleted || 0}</strong> · Drover Prestige: <strong>${survivalState.droverPrestige ?? 10}</strong> · Places Discovered: <strong>${survivalState.discoveredLocations?.size || 1}</strong>`;
     body.appendChild(idBox);
+
+    // --- Natural Field First Aid & Triage Crafting Panel ---
+    const nearWater = Boolean(goldPanning?.queryFreshWaterSource?.(controller.position));
+    const branches = survivalState.getItemCount('wood_branch');
+    const herbs = survivalState.getItemCount('wild_herbs');
+    const bandages = survivalState.getItemCount('bandage');
+    const hasKnife = survivalState.hasItem('hunting_knife');
+    const hasTallow = survivalState.getItemCount('salted_pork') > 0 || survivalState.getItemCount('raw_steak') > 0;
+    const hasWater = nearWater || survivalState.hasItem('canteen_full');
+
+    const triageSec = el('div', 'frontier-tip-box');
+    const woundsList = [];
+    if (survivalState.bleeding > 0) woundsList.push(`🩸 Bleeding (${survivalState.bleeding.toFixed(1)}/s)`);
+    if (survivalState.legFracture > 0) woundsList.push(survivalState.legSplinted ? `🦴 Leg Splinted (${Math.round(survivalState.legFracture)}%)` : `🦴 Leg Fractured (${Math.round(survivalState.legFracture)}%)`);
+    if (survivalState.armInjury > 0) woundsList.push(`💪 Arm Trauma (${Math.round(survivalState.armInjury)}%)`);
+    if (survivalState.bulletLodged) woundsList.push('⚫ Lodged Lead (HP capped at 65)');
+    if (survivalState.getMaxFrostbite() >= 15) {
+      const fb = survivalState.frostbite;
+      const parts = ['head', 'hands', 'torso', 'feet'].filter((k) => fb[k] >= 15).map((k) => `${k[0].toUpperCase() + k.slice(1)} ${Math.round(fb[k])}%`);
+      woundsList.push(`❄️ Frostbite: ${parts.join(', ')}`);
+    }
+    if (survivalState.heatExhaustion >= 25) woundsList.push(`☀️ Heatstroke (${Math.round(survivalState.heatExhaustion)}%)`);
+    if (survivalState.wetness >= 22) woundsList.push(`💧 Wet (${Math.round(survivalState.wetness)}%)`);
+
+    const tHead = el('div');
+    tHead.innerHTML =
+      `<strong>Field First Aid &amp; Natural Triage</strong> · Branches: <strong>${branches}</strong> · Wild Herbs: <strong>${herbs}</strong>` +
+      `<br /><span style="color:${woundsList.length ? '#ffb6a8' : '#a6ebb4'};">${woundsList.length ? woundsList.join(' · ') : '✓ No active trauma, frostbite, or heatstroke.'}</span>`;
+    triageSec.appendChild(tHead);
+
+    const tGrid = el('div', 'triage-grid');
+    const addRecipeBtn = (title, reqText, recipeId, enabled) => {
+      const btn = el('button', `frontier-buy-btn${enabled ? ' primary' : ''}`);
+      btn.type = 'button';
+      btn.disabled = !enabled;
+      btn.style.textAlign = 'left';
+      btn.style.padding = '7px 9px';
+      btn.innerHTML = `<div style="font-weight:700;font-size:11.5px;">${title}</div><div style="font-size:10px;opacity:0.85;">${reqText}</div>`;
+      btn.addEventListener('click', () => {
+        const res = survivalState.craftFirstAid(recipeId, { nearCampfire: survivalState.nearCampfire, nearWater });
+        if (res.ok) {
+          if (res.hurt) audio?.foley?.playHurtSound?.();
+          else audio?.foley?.playConsumeSound?.('bandage');
+          showToast(res.msg, res.hurt ? 'warn' : 'good');
+          refreshHotbar();
+          renderSatchel();
+        } else {
+          showToast(res.reason, 'danger');
+        }
+      });
+      tGrid.appendChild(btn);
+    };
+
+    addRecipeBtn('🪵 Craft Field Splint', '1 Branch + 1 Bandage', 'field_splint', branches >= 1 && bandages >= 1);
+    if (!survivalState.hasItem('wooden_crutch')) {
+      addRecipeBtn('🦯 Carve Trail Crutch', '2 Branches + Bowie Knife', 'wooden_crutch', branches >= 2 && hasKnife);
+    }
+    addRecipeBtn('🌿 Yarrow Poultice', survivalState.nearCampfire ? '2 Herbs → ×2 by Fire' : '2 Wild Herbs', 'herbal_poultice', herbs >= 2);
+    addRecipeBtn('🧴 Warming Salve', '1 Herb + Raw Pork/Steak', 'warming_salve', herbs >= 1 && hasTallow);
+    addRecipeBtn('💧 Cooling Compress', '1 Herb + River/Canteen', 'cooling_compress', herbs >= 1 && hasWater);
+    if (survivalState.bulletLodged) {
+      addRecipeBtn(
+        '🔪 Dig Out Lodged Bullet',
+        survivalState.whiskeyNumbTimer > 0 ? 'Bowie Knife (-3 HP, Numbed)' : 'Bowie Knife (-9 HP, Drink Whiskey to numb)',
+        'extract_bullet',
+        hasKnife && survivalState.health > (survivalState.whiskeyNumbTimer > 0 ? 5 : 11)
+      );
+    }
+    triageSec.appendChild(tGrid);
+    body.appendChild(triageSec);
 
     // --- Section 1: On Your Person (Pockets + Worn Trail Pack) ---
     const pHeader = el('div', 'frontier-assayer-banner');
@@ -783,6 +857,45 @@ export function createSurvivalUI({
     dawnCard.appendChild(dawnFoot);
     cookGrid.appendChild(dawnCard);
 
+    // Campfire First Aid Remedies (Steep 2x Yarrow Poultice / Mix Warming Salve)
+    const campHerbs = survivalState.getItemCount('wild_herbs');
+    const campTallow = survivalState.getItemCount('salted_pork') + survivalState.getItemCount('raw_steak');
+    const remCard = el('div', 'frontier-item-card');
+    remCard.append(
+      el('div', 'frontier-item-name', '🌿 Steep Campfire Remedies'),
+      el('div', 'frontier-item-desc', 'Brewing Yarrow over a fire yields 2× Poultices (stops bleeding), or render tallow + herbs into Frostbite Warming Salve.')
+    );
+    const remFoot = el('div', 'frontier-item-foot');
+    remFoot.style.flexWrap = 'wrap';
+    remFoot.style.gap = '6px';
+    const bPoult = el('button', 'frontier-buy-btn', campHerbs >= 2 ? 'Steep 2× Poultice (2 Herbs)' : `Need 2 Herbs (${campHerbs})`);
+    bPoult.type = 'button';
+    bPoult.disabled = campHerbs < 2;
+    bPoult.addEventListener('click', () => {
+      const res = survivalState.craftFirstAid('herbal_poultice', { nearCampfire: true });
+      if (res.ok) {
+        audio?.foley?.playConsumeSound?.('campfire');
+        showToast(res.msg, 'good');
+        refreshHotbar();
+        renderCampfire();
+      }
+    });
+    const bSalve = el('button', 'frontier-buy-btn', (campHerbs >= 1 && campTallow >= 1) ? 'Render Warming Salve' : 'Need Herb + Raw Meat');
+    bSalve.type = 'button';
+    bSalve.disabled = campHerbs < 1 || campTallow < 1;
+    bSalve.addEventListener('click', () => {
+      const res = survivalState.craftFirstAid('warming_salve', { nearCampfire: true });
+      if (res.ok) {
+        audio?.foley?.playConsumeSound?.('campfire');
+        showToast(res.msg, 'warm');
+        refreshHotbar();
+        renderCampfire();
+      }
+    });
+    remFoot.append(bPoult, bSalve);
+    remCard.appendChild(remFoot);
+    cookGrid.appendChild(remCard);
+
     // Rough Camp Shave / Hack Trim (requires Frontier Bowie Knife!)
     const hasKnife = survivalState.hasItem('hunting_knife', 1);
     const shaveCard = el('div', 'frontier-item-card');
@@ -1128,18 +1241,25 @@ export function createSurvivalUI({
       vignetteEl.style.opacity = alpha.toFixed(3);
     }
 
-    // Subtle Cold Frost / Scorching Heat / Dehydration atmospheric screen-edge cue
+    // Subtle Cold Frost / Frostbite / Scorching Heat / Dehydration atmospheric screen-edge cue
     if (climateVignetteEl) {
-      const coldFrac = survivalState.bodyTemp < 28 ? Math.min(1, (28 - survivalState.bodyTemp) / 22) : 0;
-      const heatFrac = survivalState.bodyTemp > 78 ? Math.min(1, (survivalState.bodyTemp - 78) / 18) : 0;
+      const maxFrost = survivalState.getMaxFrostbite ? survivalState.getMaxFrostbite() : 0;
+      const coldFrac = Math.max(
+        survivalState.bodyTemp < 28 ? Math.min(1, (28 - survivalState.bodyTemp) / 22) : 0,
+        maxFrost > 15 ? Math.min(1, (maxFrost - 15) / 65) : 0
+      );
+      const heatFrac = Math.max(
+        survivalState.bodyTemp > 78 ? Math.min(1, (survivalState.bodyTemp - 78) / 18) : 0,
+        (survivalState.heatExhaustion || 0) > 25 ? Math.min(1, (survivalState.heatExhaustion - 25) / 65) : 0
+      );
       const thirstFrac = survivalState.thirst < 22 ? Math.min(1, (22 - survivalState.thirst) / 22) : 0;
       const warmStress = Math.max(heatFrac, thirstFrac * 0.75);
       if (coldFrac > 0.02) {
-        climateVignetteEl.style.background = 'radial-gradient(circle at center, rgba(145, 205, 255, 0) 56%, rgba(130, 198, 255, 0.42) 100%)';
-        climateVignetteEl.style.opacity = (coldFrac * 0.78).toFixed(3);
+        climateVignetteEl.style.background = 'radial-gradient(circle at center, rgba(145, 205, 255, 0) 56%, rgba(130, 198, 255, 0.44) 100%)';
+        climateVignetteEl.style.opacity = (coldFrac * 0.82).toFixed(3);
       } else if (warmStress > 0.02) {
-        climateVignetteEl.style.background = 'radial-gradient(circle at center, rgba(255, 166, 77, 0) 58%, rgba(235, 128, 42, 0.36) 100%)';
-        climateVignetteEl.style.opacity = (warmStress * 0.72).toFixed(3);
+        climateVignetteEl.style.background = 'radial-gradient(circle at center, rgba(255, 166, 77, 0) 58%, rgba(235, 128, 42, 0.38) 100%)';
+        climateVignetteEl.style.opacity = (warmStress * 0.74).toFixed(3);
       } else {
         climateVignetteEl.style.opacity = '0';
       }
@@ -1169,6 +1289,34 @@ export function createSurvivalUI({
       }
       if (badgeFire) {
         badgeFire.style.display = survivalState.nearCampfire ? 'inline-flex' : 'none';
+      }
+      if (badgeWet) {
+        const showWet = survivalState.wetness >= 24;
+        badgeWet.style.display = showWet ? 'inline-flex' : 'none';
+        if (showWet) badgeWet.textContent = survivalState.wetness >= 68 ? '💧 Soaked' : '💧 Damp';
+      }
+      if (badgeFrost) {
+        const maxF = survivalState.getMaxFrostbite ? survivalState.getMaxFrostbite() : 0;
+        const showFrost = maxF >= 18;
+        badgeFrost.style.display = showFrost ? 'inline-flex' : 'none';
+        if (showFrost) {
+          const fb = survivalState.frostbite;
+          const worst = ['hands', 'feet', 'head', 'torso'].reduce((a, b) => (fb[b] > fb[a] ? b : a), 'hands');
+          badgeFrost.textContent = `❄️ Frost (${worst[0].toUpperCase() + worst.slice(1)})`;
+        }
+      }
+      if (badgeHeat) {
+        const showHeat = survivalState.heatExhaustion >= 32;
+        badgeHeat.style.display = showHeat ? 'inline-flex' : 'none';
+        if (showHeat) badgeHeat.textContent = survivalState.heatExhaustion >= 70 ? '☀️ Sunstroke' : '☀️ Overheating';
+      }
+      if (badgeInjury) {
+        const parts = [];
+        if (survivalState.legFracture > 0) parts.push(survivalState.legSplinted ? 'Splinted' : 'Fractured');
+        if (survivalState.armInjury > 0) parts.push('Arm Wound');
+        if (survivalState.bulletLodged) parts.push('Lead');
+        badgeInjury.style.display = parts.length > 0 ? 'inline-flex' : 'none';
+        if (parts.length > 0) badgeInjury.textContent = `🦴 ${parts.join(' · ')}`;
       }
     }
 
