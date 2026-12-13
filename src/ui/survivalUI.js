@@ -163,13 +163,7 @@ export function createSurvivalUI({
     return true;
   }
 
-  function useInventoryItem(itemId) {
-    const def = getItemDef(itemId);
-    if (def?.action === 'rough_shave') {
-      roughShavePanelOpen = !roughShavePanelOpen;
-      if (satchelOpen) renderSatchel();
-      return true;
-    }
+  function executeItemUseNow(itemId) {
     const res = survivalState.useItem(itemId, {
       onPitchCampfire: () => campfireSystem.pitchCampfireInFront(controller)
     });
@@ -184,6 +178,96 @@ export function createSurvivalUI({
     refreshHotbar();
     if (satchelOpen) renderSatchel();
     return true;
+  }
+
+  function useInventoryItem(itemId) {
+    const def = getItemDef(itemId);
+    if (!def) return false;
+    if (def.action === 'rough_shave') {
+      roughShavePanelOpen = !roughShavePanelOpen;
+      if (satchelOpen) renderSatchel();
+      return true;
+    }
+    if (!survivalState.hasItem(itemId, 1)) {
+      showToast('Out of stock.', 'danger');
+      return false;
+    }
+
+    // Pre-validate campfire requirements before kneeling to strike flint
+    if (def.action === 'pitch_campfire') {
+      if (survivalState.getItemCount('wood_branch') < 2) {
+        showToast('Need 2× Deadfall Branches to start a fire — forage [E] near trees or riverbanks!', 'danger');
+        return false;
+      }
+      if (controller.isMounted || controller.activeWagon) {
+        showToast('Dismount before pitching a campfire.', 'info');
+        return false;
+      }
+      if (satchelOpen) closeSatchel({ relock: true });
+      controller.startAction('campfire_pitch', {
+        duration: 1.45,
+        label: 'Striking Flint & Lighting Campfire',
+        upperBodyOnly: false,
+        lockMovement: true,
+        cancellable: true,
+        gazeFollow: 0.88,
+        onComplete: () => executeItemUseNow(itemId),
+        onCancel: () => showToast('Stopped lighting campfire.', 'info')
+      });
+      return true;
+    }
+
+    // Choose realistic timed action animation per item type (cancellable on sprint/aim without losing item!)
+    let animId = 'eat';
+    let duration = 1.0;
+    let label = `Using ${def.shortName || def.name}`;
+    let upperBodyOnly = true;
+    let lockMovement = false;
+    let slowWalk = false;
+    let gazeFollow = 0.55;
+
+    if (itemId === 'field_splint') {
+      animId = 'splint';
+      duration = 2.0;
+      label = 'Binding Leg Splint';
+      upperBodyOnly = false;
+      lockMovement = true;
+      gazeFollow = 0.86;
+    } else if (def.category === 'medical') {
+      animId = itemId === 'warming_salve' ? 'salve' : (itemId === 'herbal_poultice' ? 'poultice' : 'bandage');
+      duration = itemId === 'laudanum' ? 1.25 : 1.65;
+      label = itemId === 'laudanum' ? 'Taking Apothecary Tonic' : `Applying ${def.shortName || def.name}`;
+      upperBodyOnly = true;
+      slowWalk = true;
+      gazeFollow = itemId === 'laudanum' ? 0.65 : 0.72;
+      if (itemId === 'laudanum') animId = 'drink';
+    } else if (def.category === 'drink') {
+      animId = 'drink';
+      duration = 1.05;
+      label = `Drinking ${def.shortName || def.name}`;
+      upperBodyOnly = true;
+      gazeFollow = 0.66;
+    } else if (def.category === 'food') {
+      animId = 'eat';
+      duration = 1.05;
+      label = `Eating ${def.shortName || def.name}`;
+      upperBodyOnly = true;
+      gazeFollow = 0.44;
+    }
+
+    if (satchelOpen) closeSatchel({ relock: true });
+    const started = controller.startAction(animId, {
+      duration,
+      label,
+      upperBodyOnly,
+      lockMovement,
+      slowWalk,
+      cancellable: true,
+      gazeFollow,
+      onComplete: () => executeItemUseNow(itemId),
+      onCancel: () => showToast(`Cancelled ${label.toLowerCase()}.`, 'info')
+    });
+    return started;
   }
 
   function triggerHotbarSlot(index) {
@@ -369,6 +453,29 @@ export function createSurvivalUI({
       btn.style.padding = '7px 9px';
       btn.innerHTML = `<div style="font-weight:700;font-size:11.5px;">${title}</div><div style="font-size:10px;opacity:0.85;">${reqText}</div>`;
       btn.addEventListener('click', () => {
+        if (recipeId === 'extract_bullet') {
+          if (satchelOpen) closeSatchel({ relock: true });
+          controller.startAction('extract_bullet', {
+            duration: 2.1,
+            label: 'Extracting Lodged Bullet',
+            upperBodyOnly: false,
+            lockMovement: true,
+            cancellable: true,
+            gazeFollow: 0.88,
+            onComplete: () => {
+              const res = survivalState.craftFirstAid('extract_bullet', { nearCampfire: survivalState.nearCampfire, nearWater });
+              if (res.ok) {
+                if (res.hurt) audio?.foley?.playHurtSound?.();
+                showToast(res.msg, res.hurt ? 'warn' : 'good');
+                refreshHotbar();
+              } else {
+                showToast(res.reason, 'danger');
+              }
+            },
+            onCancel: () => showToast('Stopped bullet extraction.', 'info')
+          });
+          return;
+        }
         const res = survivalState.craftFirstAid(recipeId, { nearCampfire: survivalState.nearCampfire, nearWater });
         if (res.ok) {
           if (res.hurt) audio?.foley?.playHurtSound?.();
@@ -1067,6 +1174,7 @@ export function createSurvivalUI({
     if (panState.siftIndex >= panState.totalSifts) {
       const finished = panState;
       panState = null;
+      controller.setContinuousAction?.(null);
       panningPanel?.classList.remove('visible');
 
       const loot = goldPanning.resolvePanningYield(finished.spot, finished.hits);
@@ -1086,6 +1194,7 @@ export function createSurvivalUI({
   function cancelPanning() {
     if (!panState) return;
     panState = null;
+    controller.setContinuousAction?.(null);
     panningPanel?.classList.remove('visible');
   }
 
@@ -1231,6 +1340,12 @@ export function createSurvivalUI({
       if (panMarkerEl) {
         panMarkerEl.style.left = `${panState.pos * 100}%`;
       }
+      // Keep character crouching & swirling iron pan in rhythm with the needle (with 1st-person eye-tracking!)
+      controller.setContinuousAction?.({
+        id: 'gold_pan',
+        panPhase: panState.pos * Math.PI * 2,
+        gazeFollow: 0.72
+      });
     }
 
     // Wound / low-health crimson edge vignette

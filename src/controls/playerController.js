@@ -164,7 +164,18 @@ export class PlayerController {
     this._tmpVecC = new THREE.Vector3();
     this._tmpVecD = new THREE.Vector3();
     this._tmpQuatA = new THREE.Quaternion();
+    this._tmpQuatB = new THREE.Quaternion();
+    this._tmpEyePos = new THREE.Vector3();
+    this._tmpEyeQuat = new THREE.Quaternion();
     this._tmpMat4 = new THREE.Matrix4();
+
+    // Timed & Continuous Procedural Action Animation State
+    this.activeAction = null;
+    this.continuousAction = null;
+    this._mountAnim = null; // { kind: 'mount'|'dismount', fromX, fromY, fromZ, fromYaw, toX, toY, toZ, horseHeightScale }
+    this._fpEyePosBlend = 0;
+    this._fpEyeGazeBlend = 0;
+    this.getShiverFactor = null;
 
     // Outfitter Shop fitting-room state
     this._activeShop = null;
@@ -316,7 +327,7 @@ export class PlayerController {
   enterShop(shopInteractable) {
     if (!shopInteractable) return;
     if (this.devMode) this.setDevMode(false);
-    if (this.isMounted) this.dismountHorse();
+    if (this.isMounted) this.dismountHorse({ instant: true });
     if (this.activeWagon) this.exitWagon();
     if (this.isLeadingHorse) this.stopLeadingHorse();
     if (document.pointerLockElement === this.domElement) {
@@ -482,7 +493,7 @@ export class PlayerController {
 
   enterCreator() {
     if (this.devMode) this.setDevMode(false);
-    if (this.isMounted) this.dismountHorse();
+    if (this.isMounted) this.dismountHorse({ instant: true });
     if (this.activeWagon) this.exitWagon();
     if (this.isLeadingHorse) this.stopLeadingHorse();
     if (this.horseHitchedToWagon) this.unhitchHorseFromWagon(false);
@@ -594,7 +605,7 @@ export class PlayerController {
 
   hitchHorseToPost(post) {
     if (!post || !this.horseRig) return false;
-    if (this.isMounted) this.dismountHorse();
+    if (this.isMounted) this.dismountHorse({ instant: true });
     if (this.isLeadingHorse) this.stopLeadingHorse();
     this.horseCalling = false;
     this.horseFollowCaravan = false;
@@ -681,7 +692,7 @@ export class PlayerController {
 
   enterWagon(wagon, seat = 'driver', { allowHijack = false } = {}) {
     if (!wagon || this.devMode || this.isInPortraitMode() || this.cameraMode === 'transition') return false;
-    if (this.isMounted) this.dismountHorse();
+    if (this.isMounted) this.dismountHorse({ instant: true });
     if (this.isLeadingHorse) this.stopLeadingHorse();
 
     const wantDriver = seat !== 'passenger';
@@ -763,29 +774,136 @@ export class PlayerController {
     return true;
   }
 
-  mountHorse() {
-    if (!this.canMountHorse()) return false;
+  /**
+   * Starts a timed procedural player action animation (mount, forage, bandage, splint, drink, whoop, lasso, etc.).
+   * Supports full-body committing actions (movement locked) or upper-body overlays (walk/ride while animating),
+   * with sprint/aim cancellation and smooth 1st-person eye-tracking!
+   */
+  startAction(id, {
+    duration = 1.0,
+    label = '',
+    upperBodyOnly = false,
+    lockMovement = false,
+    slowWalk = false,
+    cancellable = true,
+    gazeFollow = 0.85,
+    horseHeightScale = 1.0,
+    onComplete = null,
+    onCancel = null
+  } = {}) {
+    if (!id || duration <= 0.01) {
+      onComplete?.();
+      return true;
+    }
+    if (this.activeAction) {
+      if (!this.activeAction.cancellable) return false;
+      this.cancelAction('replaced');
+    }
+    this.activeAction = {
+      id,
+      label,
+      elapsed: 0,
+      duration,
+      upperBodyOnly,
+      lockMovement,
+      slowWalk,
+      cancellable,
+      gazeFollow,
+      horseHeightScale,
+      onComplete,
+      onCancel
+    };
+    return true;
+  }
+
+  cancelAction(reason = 'cancelled') {
+    const act = this.activeAction;
+    if (!act || !act.cancellable) return false;
+    this.activeAction = null;
+    this._mountAnim = null;
+    this.characterRig?.setActionPose(null);
+    act.onCancel?.(reason);
+    return true;
+  }
+
+  setContinuousAction(state) {
+    this.continuousAction = state || null;
+  }
+
+  getActiveAction() {
+    const act = this.activeAction;
+    if (!act) return null;
+    return {
+      id: act.id,
+      label: act.label,
+      progress: THREE.MathUtils.clamp(act.elapsed / Math.max(0.01, act.duration), 0, 1),
+      cancellable: act.cancellable
+    };
+  }
+
+  isMovementLockedByAction() {
+    return Boolean(this.activeAction?.lockMovement || this._mountAnim);
+  }
+
+  mountHorse({ instant = false } = {}) {
+    if (!this.canMountHorse() || this._mountAnim) return false;
     if (this.horseHitchedToPost) this.unhitchHorseFromPost(false);
     if (this.isLeadingHorse) this.stopLeadingHorse();
-    this.isMounted = true;
+
+    if (instant || !this.horseRig || this.devMode) {
+      this.isMounted = true;
+      this.horseCalling = false;
+      this.velocity.set(0, 0, 0);
+      this._horseSpeed = 0;
+      this._horseVelY = 0;
+      this.gaitCruiseIndex = 0;
+      this.bodyYaw = this.horseYaw;
+      this.yaw = this.horseYaw + Math.PI;
+      this._lookYawOffset = 0;
+      this._syncRigTransforms();
+      return true;
+    }
+
+    // Proportional timed mount animation: climbs from exact ground position up onto horseRig's live saddle height!
     this.horseCalling = false;
     this.velocity.set(0, 0, 0);
     this._horseSpeed = 0;
     this._horseVelY = 0;
     this.gaitCruiseIndex = 0;
-    this.bodyYaw = this.horseYaw;
-    this.yaw = this.horseYaw + Math.PI;
-    this._lookYawOffset = 0;
-    this._syncRigTransforms();
-    return true;
+
+    const feetY = this.position.y - this.eyeHeight;
+    const hScale = this.horseRig.getWithersHeight() / 1.56;
+    const dur = THREE.MathUtils.clamp(0.70 + (hScale - 1.0) * 0.25, 0.62, 0.88);
+    this._mountAnim = {
+      kind: 'mount',
+      fromX: this.position.x,
+      fromY: feetY,
+      fromZ: this.position.z,
+      fromYaw: this.bodyYaw,
+      horseHeightScale: hScale
+    };
+
+    return this.startAction('mount', {
+      duration: dur,
+      label: 'Mounting Horse',
+      upperBodyOnly: false,
+      lockMovement: true,
+      cancellable: false,
+      gazeFollow: 0.92,
+      horseHeightScale: hScale,
+      onComplete: () => {
+        this._mountAnim = null;
+        this.isMounted = true;
+        this.bodyYaw = this.horseYaw;
+        this.yaw = this.horseYaw + Math.PI;
+        this._lookYawOffset = 0;
+        this._syncRigTransforms();
+      }
+    });
   }
 
-  dismountHorse() {
-    if (!this.isMounted) return false;
-    this.isMounted = false;
-    this._horseSpeed = 0;
-    this.gaitCruiseIndex = 0;
-    this._lookYawOffset = 0;
+  dismountHorse({ instant = false } = {}) {
+    if (!this.isMounted || this._mountAnim) return false;
 
     // Step cleanly off the left side of the horse (or right side if left is obstructed by a wall)
     const leftX = this.horsePosition.x - Math.cos(this.horseYaw) * 1.15;
@@ -801,11 +919,52 @@ export class PlayerController {
       outZ = rightZ;
     }
     const groundY = this._getSupportHeight(outX, outZ, this.horsePosition.y + 0.5);
-    this.position.set(outX, groundY + this.eyeHeight, outZ);
-    this.velocity.set(0, 0, 0);
-    this.grounded = true;
-    this._syncRigTransforms();
-    return true;
+
+    if (instant || !this.horseRig || this.devMode) {
+      this.isMounted = false;
+      this._horseSpeed = 0;
+      this.gaitCruiseIndex = 0;
+      this._lookYawOffset = 0;
+      this.position.set(outX, groundY + this.eyeHeight, outZ);
+      this.velocity.set(0, 0, 0);
+      this.grounded = true;
+      this._syncRigTransforms();
+      return true;
+    }
+
+    // Proportional timed dismount animation swinging smoothly from saddle down to ground!
+    this._horseSpeed = 0;
+    this.gaitCruiseIndex = 0;
+    const hScale = this.horseRig.getWithersHeight() / 1.56;
+    const dur = THREE.MathUtils.clamp(0.56 + (hScale - 1.0) * 0.18, 0.50, 0.72);
+    this._mountAnim = {
+      kind: 'dismount',
+      toX: outX,
+      toY: groundY,
+      toZ: outZ,
+      fromYaw: this.horseYaw,
+      horseHeightScale: hScale
+    };
+
+    return this.startAction('dismount', {
+      duration: dur,
+      label: 'Dismounting Horse',
+      upperBodyOnly: false,
+      lockMovement: true,
+      cancellable: false,
+      gazeFollow: 0.90,
+      horseHeightScale: hScale,
+      onComplete: () => {
+        this._mountAnim = null;
+        this.isMounted = false;
+        this._lookYawOffset = 0;
+        this.position.set(outX, groundY + this.eyeHeight, outZ);
+        this.bodyYaw = this.horseYaw;
+        this.velocity.set(0, 0, 0);
+        this.grounded = true;
+        this._syncRigTransforms();
+      }
+    });
   }
 
   whistleHorse() {
@@ -823,6 +982,13 @@ export class PlayerController {
       this.horseYaw = Math.atan2(this.position.x - hx, this.position.z - hz);
     }
     this.horseCalling = true;
+    this.startAction('whistle', {
+      duration: 0.55,
+      label: 'Whistling Horse',
+      upperBodyOnly: true,
+      cancellable: false,
+      gazeFollow: 0.42
+    });
   }
 
   _getEffectiveGaitIndex(maxGait = 4) {
@@ -840,7 +1006,35 @@ export class PlayerController {
     }
 
     // 1. Inside a Wagon (Driver's Seat or Passenger Bed/Cabin)
-    if (this.activeWagon) {
+    if (this._mountAnim && this.horseRig && this.activeAction) {
+      // Smoothly interpolate character rig root between exact ground pos and live horseRig saddle anchor!
+      const ma = this._mountAnim;
+      const p = THREE.MathUtils.clamp(this.activeAction.elapsed / Math.max(0.01, this.activeAction.duration), 0, 1);
+      const u = ma.kind === 'mount' ? p : (1 - p);
+      const smooth = u * u * (3 - 2 * u);
+      const seatPos = this.horseRig.getRiderAnchorWorldPosition(this._tmpVecD);
+      const saddleOffsetZ = 0.05;
+      const saddleX = this.horsePosition.x + Math.sin(this.horseYaw) * saddleOffsetZ;
+      const saddleZ = this.horsePosition.z + Math.cos(this.horseYaw) * saddleOffsetZ;
+      const saddleRootY = seatPos.y - this.characterRig._pelvisBaseY * 0.20;
+
+      const gX = ma.kind === 'mount' ? ma.fromX : ma.toX;
+      const gY = ma.kind === 'mount' ? ma.fromY : ma.toY;
+      const gZ = ma.kind === 'mount' ? ma.fromZ : ma.toZ;
+      const arcLift = Math.sin(smooth * Math.PI) * 0.18 * (ma.horseHeightScale || 1.0);
+
+      const curX = THREE.MathUtils.lerp(gX, saddleX, smooth);
+      const curY = THREE.MathUtils.lerp(gY, saddleRootY, smooth) + arcLift;
+      const curZ = THREE.MathUtils.lerp(gZ, saddleZ, smooth);
+      this.characterRig.group.position.set(curX, curY, curZ);
+
+      const yawDelta = shortestAngleDelta(ma.fromYaw, this.horseYaw);
+      this.characterRig.group.rotation.y = ma.fromYaw + yawDelta * smooth;
+      this.bodyYaw = this.characterRig.group.rotation.y;
+
+      const seatedEyeY = this.horsePosition.y + this.horseRig.getWithersHeight() * 0.94 + this.characterHeight * 0.44;
+      this.position.set(curX, THREE.MathUtils.lerp(gY + this.eyeHeight, seatedEyeY, smooth), curZ);
+    } else if (this.activeWagon) {
       const w = this.activeWagon;
       const hitched = w.getHitchedCount();
       const req = w.spec.requiredHorses;
@@ -1205,7 +1399,35 @@ export class PlayerController {
           this.gaitCruiseIndex = Math.max(-1, this.gaitCruiseIndex - 1);
         }
       } else if (e.code === 'KeyB' && !this.devMode && !e.repeat) {
-        if (this.activeWagon) {
+        if (this._mountAnim && this.horseRig && this.activeAction) {
+      // Smoothly interpolate character rig root between exact ground pos and live horseRig saddle anchor!
+      const ma = this._mountAnim;
+      const p = THREE.MathUtils.clamp(this.activeAction.elapsed / Math.max(0.01, this.activeAction.duration), 0, 1);
+      const u = ma.kind === 'mount' ? p : (1 - p);
+      const smooth = u * u * (3 - 2 * u);
+      const seatPos = this.horseRig.getRiderAnchorWorldPosition(this._tmpVecD);
+      const saddleOffsetZ = 0.05;
+      const saddleX = this.horsePosition.x + Math.sin(this.horseYaw) * saddleOffsetZ;
+      const saddleZ = this.horsePosition.z + Math.cos(this.horseYaw) * saddleOffsetZ;
+      const saddleRootY = seatPos.y - this.characterRig._pelvisBaseY * 0.20;
+
+      const gX = ma.kind === 'mount' ? ma.fromX : ma.toX;
+      const gY = ma.kind === 'mount' ? ma.fromY : ma.toY;
+      const gZ = ma.kind === 'mount' ? ma.fromZ : ma.toZ;
+      const arcLift = Math.sin(smooth * Math.PI) * 0.18 * (ma.horseHeightScale || 1.0);
+
+      const curX = THREE.MathUtils.lerp(gX, saddleX, smooth);
+      const curY = THREE.MathUtils.lerp(gY, saddleRootY, smooth) + arcLift;
+      const curZ = THREE.MathUtils.lerp(gZ, saddleZ, smooth);
+      this.characterRig.group.position.set(curX, curY, curZ);
+
+      const yawDelta = shortestAngleDelta(ma.fromYaw, this.horseYaw);
+      this.characterRig.group.rotation.y = ma.fromYaw + yawDelta * smooth;
+      this.bodyYaw = this.characterRig.group.rotation.y;
+
+      const seatedEyeY = this.horsePosition.y + this.horseRig.getWithersHeight() * 0.94 + this.characterHeight * 0.44;
+      this.position.set(curX, THREE.MathUtils.lerp(gY + this.eyeHeight, seatedEyeY, smooth), curZ);
+    } else if (this.activeWagon) {
           this.switchWagonSeat(this.wagonSeat === 'driver' ? 'passenger' : 'driver');
         } else if (!this.isMounted && !this.isLeadingHorse) {
           const nearWagon = this.wagonManager?.queryNearbyWagonInteraction(this.position, {
@@ -1414,7 +1636,35 @@ export class PlayerController {
     this.domElement.style.cursor = '';
 
     if (this.cameraMode === 'transition' && this._transition) {
-      if (this.activeWagon) {
+      if (this._mountAnim && this.horseRig && this.activeAction) {
+      // Smoothly interpolate character rig root between exact ground pos and live horseRig saddle anchor!
+      const ma = this._mountAnim;
+      const p = THREE.MathUtils.clamp(this.activeAction.elapsed / Math.max(0.01, this.activeAction.duration), 0, 1);
+      const u = ma.kind === 'mount' ? p : (1 - p);
+      const smooth = u * u * (3 - 2 * u);
+      const seatPos = this.horseRig.getRiderAnchorWorldPosition(this._tmpVecD);
+      const saddleOffsetZ = 0.05;
+      const saddleX = this.horsePosition.x + Math.sin(this.horseYaw) * saddleOffsetZ;
+      const saddleZ = this.horsePosition.z + Math.cos(this.horseYaw) * saddleOffsetZ;
+      const saddleRootY = seatPos.y - this.characterRig._pelvisBaseY * 0.20;
+
+      const gX = ma.kind === 'mount' ? ma.fromX : ma.toX;
+      const gY = ma.kind === 'mount' ? ma.fromY : ma.toY;
+      const gZ = ma.kind === 'mount' ? ma.fromZ : ma.toZ;
+      const arcLift = Math.sin(smooth * Math.PI) * 0.18 * (ma.horseHeightScale || 1.0);
+
+      const curX = THREE.MathUtils.lerp(gX, saddleX, smooth);
+      const curY = THREE.MathUtils.lerp(gY, saddleRootY, smooth) + arcLift;
+      const curZ = THREE.MathUtils.lerp(gZ, saddleZ, smooth);
+      this.characterRig.group.position.set(curX, curY, curZ);
+
+      const yawDelta = shortestAngleDelta(ma.fromYaw, this.horseYaw);
+      this.characterRig.group.rotation.y = ma.fromYaw + yawDelta * smooth;
+      this.bodyYaw = this.characterRig.group.rotation.y;
+
+      const seatedEyeY = this.horsePosition.y + this.horseRig.getWithersHeight() * 0.94 + this.characterHeight * 0.44;
+      this.position.set(curX, THREE.MathUtils.lerp(gY + this.eyeHeight, seatedEyeY, smooth), curZ);
+    } else if (this.activeWagon) {
         this._updateWagonDriving(clampedDt);
       } else if (this.isMounted) {
         this._updateMountedHorse(clampedDt);
@@ -1451,6 +1701,10 @@ export class PlayerController {
 
     if (this.devMode) {
       this._updateDevFly(clampedDt);
+    } else if (this._mountAnim) {
+      // Hold player & horse still during timed mount/dismount swing
+      this._lastHorizontalSpeed = 0;
+      this._horseSpeed = THREE.MathUtils.lerp(this._horseSpeed, 0, Math.min(1, clampedDt * 10));
     } else if (this.activeWagon) {
       this._updateWagonDriving(clampedDt);
     } else if (this.isMounted) {
@@ -1458,6 +1712,43 @@ export class PlayerController {
     } else {
       this._updateWalk(clampedDt);
       this._updateFreeHorse(clampedDt);
+    }
+
+    // Advance timed player action animations & handle sprint/aim cancel-on-danger!
+    if (this.activeAction) {
+      const act = this.activeAction;
+      if (act.cancellable) {
+        const tryingSprint = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
+          (this.keys.has('KeyW') || this.keys.has('KeyA') || this.keys.has('KeyS') || this.keys.has('KeyD'));
+        if (tryingSprint || this.isWeaponAiming?.()) {
+          this.cancelAction(this.isWeaponAiming?.() ? 'aim' : 'sprint');
+        }
+      }
+      if (this.activeAction === act) {
+        act.elapsed += clampedDt;
+        const prog = THREE.MathUtils.clamp(act.elapsed / Math.max(0.01, act.duration), 0, 1);
+        this.characterRig?.setActionPose({
+          id: act.id,
+          progress: prog,
+          elapsed: act.elapsed,
+          duration: act.duration,
+          weight: 1.0,
+          upperBodyOnly: act.upperBodyOnly,
+          horseHeightScale: act.horseHeightScale || 1.0
+        });
+        if (act.elapsed >= act.duration) {
+          this.activeAction = null;
+          this.characterRig?.setActionPose(null);
+          act.onComplete?.();
+        }
+      }
+    } else if (this.continuousAction) {
+      this.characterRig?.setActionPose({
+        ...this.continuousAction,
+        weight: 1.0
+      });
+    } else {
+      this.characterRig?.setActionPose(null);
     }
 
     // Any unattended wagons that still have momentum gently coast & drift to a natural stop!
@@ -1489,19 +1780,24 @@ export class PlayerController {
 
     this._syncPlayerRigTransform();
 
+    const limpVal = this.getLegImpairment ? this.getLegImpairment() : (this.hasLimp?.() ? 0.65 : 0);
+    const shiverVal = this.getShiverFactor ? this.getShiverFactor() : 0;
+
     this.characterRig?.update(clampedDt, {
       speed: this.activeWagon ? this.activeWagon.speed : (this.isMounted ? this._horseSpeed : this._lastHorizontalSpeed),
       turnVel: this._bodyTurnVel,
       isSprinting: this._isSprinting,
       grounded: this.activeWagon ? true : (this.isMounted ? this._horseGrounded : this.grounded),
       onLadder: this._onLadder,
-      isMounted: this.isMounted,
+      isMounted: this.isMounted && !this._mountAnim,
       isSeatedWagon: this.activeWagon ? this.wagonSeat : null,
       isLeadingHorse: this.isLeadingHorse,
       horseGaitPhase: this._horseGaitPhase,
       verticalVel: this.isMounted ? this._horseVelY : this.velocity.y,
       lookPitch: this.pitch,
       lookYawOffset: (this.isMounted || this.activeWagon) ? this._lookYawOffset : 0,
+      limpFactor: limpVal,
+      shiverFactor: shiverVal,
       isCreator: false
     });
 
@@ -2204,10 +2500,13 @@ export class PlayerController {
       eyeOffset: this.eyeHeight
     });
 
-    if (move.lengthSq() > 0 && !this.isGameplayBlocked?.()) {
+    if (move.lengthSq() > 0 && !this.isGameplayBlocked?.() && !this.isMovementLockedByAction()) {
       move.normalize();
+      const actionSlowMult = this.activeAction?.slowWalk ? 0.48 : 1.0;
       const legSpeedMult = 1.0 - legImpair * 0.44;
-      const baseSpeed = this._isSprinting ? this.sprintSpeed * (1.0 - legImpair * 0.3) : this.walkSpeed * legSpeedMult;
+      const baseSpeed = (this._isSprinting && !this.activeAction?.slowWalk)
+        ? this.sprintSpeed * (1.0 - legImpair * 0.3)
+        : this.walkSpeed * legSpeedMult * actionSlowMult;
       const wadeMult = 1.0 - riverDepthFrac * 0.32;
       const speed = (this.isLeadingHorse ? Math.min(baseSpeed, 4.9) : baseSpeed) * wadeMult;
       const stepX = move.x * speed * dt;
@@ -2348,7 +2647,35 @@ export class PlayerController {
 
   _syncPlayerRigTransform() {
     if (!this.characterRig) return;
-    if (this.activeWagon) {
+    if (this._mountAnim && this.horseRig && this.activeAction) {
+      // Smoothly interpolate character rig root between exact ground pos and live horseRig saddle anchor!
+      const ma = this._mountAnim;
+      const p = THREE.MathUtils.clamp(this.activeAction.elapsed / Math.max(0.01, this.activeAction.duration), 0, 1);
+      const u = ma.kind === 'mount' ? p : (1 - p);
+      const smooth = u * u * (3 - 2 * u);
+      const seatPos = this.horseRig.getRiderAnchorWorldPosition(this._tmpVecD);
+      const saddleOffsetZ = 0.05;
+      const saddleX = this.horsePosition.x + Math.sin(this.horseYaw) * saddleOffsetZ;
+      const saddleZ = this.horsePosition.z + Math.cos(this.horseYaw) * saddleOffsetZ;
+      const saddleRootY = seatPos.y - this.characterRig._pelvisBaseY * 0.20;
+
+      const gX = ma.kind === 'mount' ? ma.fromX : ma.toX;
+      const gY = ma.kind === 'mount' ? ma.fromY : ma.toY;
+      const gZ = ma.kind === 'mount' ? ma.fromZ : ma.toZ;
+      const arcLift = Math.sin(smooth * Math.PI) * 0.18 * (ma.horseHeightScale || 1.0);
+
+      const curX = THREE.MathUtils.lerp(gX, saddleX, smooth);
+      const curY = THREE.MathUtils.lerp(gY, saddleRootY, smooth) + arcLift;
+      const curZ = THREE.MathUtils.lerp(gZ, saddleZ, smooth);
+      this.characterRig.group.position.set(curX, curY, curZ);
+
+      const yawDelta = shortestAngleDelta(ma.fromYaw, this.horseYaw);
+      this.characterRig.group.rotation.y = ma.fromYaw + yawDelta * smooth;
+      this.bodyYaw = this.characterRig.group.rotation.y;
+
+      const seatedEyeY = this.horsePosition.y + this.horseRig.getWithersHeight() * 0.94 + this.characterHeight * 0.44;
+      this.position.set(curX, THREE.MathUtils.lerp(gY + this.eyeHeight, seatedEyeY, smooth), curZ);
+    } else if (this.activeWagon) {
       const seatPos = this.wagonSeat === 'passenger'
         ? this.activeWagon.getPassengerWorldPosition(this._tmpVecD)
         : this.activeWagon.getDriverWorldPosition(this._tmpVecD);
@@ -2430,6 +2757,33 @@ export class PlayerController {
       outPos.copy(this.position);
       const euler = new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ');
       outQuat.setFromEuler(euler);
+
+      // In 1st-person gameplay, blend camera smoothly to follow the character's animated eyes (position + gaze direction!)
+      if (!this.devMode && this.characterRig) {
+        const act = this.activeAction;
+        const cont = this.continuousAction;
+        let targetPosBlend = 0;
+        let targetGazeBlend = 0;
+        if (act) {
+          const p = THREE.MathUtils.clamp(act.elapsed / Math.max(0.01, act.duration), 0, 1);
+          const env = Math.min(THREE.MathUtils.smoothstep(p, 0, 0.16), THREE.MathUtils.smoothstep(1 - p, 0, 0.20));
+          targetPosBlend = env;
+          targetGazeBlend = env * (act.gazeFollow ?? 0.85);
+        } else if (cont) {
+          targetPosBlend = 1.0;
+          targetGazeBlend = cont.gazeFollow ?? 0.72;
+        }
+        const k = Math.min(1, dt * 11.0);
+        this._fpEyePosBlend = THREE.MathUtils.lerp(this._fpEyePosBlend, targetPosBlend, k);
+        this._fpEyeGazeBlend = THREE.MathUtils.lerp(this._fpEyeGazeBlend, targetGazeBlend, k);
+
+        if (this._fpEyePosBlend > 0.002 || this._fpEyeGazeBlend > 0.002) {
+          this.characterRig.getEyeWorldPose(this._tmpEyePos, this._tmpEyeQuat);
+          outPos.lerpVectors(this.position, this._tmpEyePos, this._fpEyePosBlend);
+          this._tmpQuatB.copy(outQuat);
+          outQuat.slerpQuaternions(this._tmpQuatB, this._tmpEyeQuat, this._fpEyeGazeBlend);
+        }
+      }
       return;
     }
 

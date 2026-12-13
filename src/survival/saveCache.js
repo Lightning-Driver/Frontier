@@ -203,7 +203,7 @@ export function applyRunCache(saved, {
   controller.grounded = true;
 
   if (saved.player.isMounted && !controller.isMounted) {
-    controller.mountHorse?.();
+    controller.mountHorse?.({ instant: true });
   }
 
   return true;

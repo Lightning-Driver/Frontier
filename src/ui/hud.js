@@ -98,6 +98,10 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
   const f3Panel = document.getElementById('f3-debug-panel');
   const f3Fps = document.getElementById('f3-fps');
   const f3Body = document.getElementById('f3-debug-body');
+  const actionBar = document.getElementById('action-progress-bar');
+  const actionLabel = document.getElementById('action-progress-label');
+  const actionHint = document.getElementById('action-progress-hint');
+  const actionFill = document.getElementById('action-progress-fill');
   let f3Visible = false;
   let f3Accum = 0;
   let locBannerTimer = 0;
@@ -1232,6 +1236,19 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
           } else {
             reticlePill.classList.remove('visible');
           }
+        }
+      }
+
+      // Timed Action Progress Pill (only shown for committing / noticeable actions >= 0.6s!)
+      if (actionBar) {
+        const act = controller.getActiveAction?.();
+        if (act && act.label && !controller.isInPortraitMode()) {
+          actionBar.classList.add('visible');
+          if (actionLabel) actionLabel.textContent = act.label;
+          if (actionHint) actionHint.textContent = act.cancellable ? 'Shift / Aim to Cancel' : '';
+          if (actionFill) actionFill.style.width = `${Math.round(act.progress * 100)}%`;
+        } else {
+          actionBar.classList.remove('visible');
         }
       }
 

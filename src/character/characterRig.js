@@ -2032,6 +2032,8 @@ export class CharacterRig {
     this._eyeHeight = 1.66;
     this._pelvisBaseY = 0.91;
     this._firstPersonHidden = false;
+    this._actionState = null; // { id, progress, elapsed, duration, weight, upperBodyOnly, horseHeightScale, panPhase }
+    this._eyeFlipQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
 
     this._buildSkeleton();
     this._rebuildAll();
@@ -2880,7 +2882,25 @@ export class CharacterRig {
   }
 
   /**
-   * Real-time procedural animation for Creator Showcase, Idle, Walk, Sprint, Jump, Ladder Climb, Horseback Riding & Wagon Seating.
+   * Computes exact world-space eye position & camera-aligned gaze quaternion from joints.head.
+   * Because CharacterRig faces local +Z while Three.js PerspectiveCamera looks down -Z,
+   * multiplying head's world quaternion by Y=PI aligns the camera strictly along where the eyes point!
+   */
+  getEyeWorldPose(outPos, outQuat) {
+    this.group.updateMatrixWorld(true);
+    outPos.set(0, 0.014, 0.088).applyMatrix4(this.joints.head.matrixWorld);
+    this.joints.head.getWorldQuaternion(outQuat);
+    outQuat.multiply(this._eyeFlipQuat);
+    return outPos;
+  }
+
+  setActionPose(actionState) {
+    this._actionState = actionState || null;
+  }
+
+  /**
+   * Real-time procedural animation for Creator Showcase, Idle, Walk, Sprint, Jump, Ladder Climb,
+   * Horseback Riding, Wagon Seating, Limp/Shiver & Timed Action Animations.
    */
   update(dt, {
     speed = 0,
@@ -2896,31 +2916,34 @@ export class CharacterRig {
     verticalVel = 0,
     lookPitch = 0,
     lookYawOffset = 0,
+    limpFactor = 0,
+    shiverFactor = 0,
     isCreator = false
   } = {}) {
-    if (this._firstPersonHidden) return;
-
     this._animTime += dt;
     const t = this._animTime;
+    const skipVisualExtras = this._firstPersonHidden;
 
-    // 1. Natural eye blink every 2.8 .. 5.4 seconds
-    this._blinkTimer -= dt;
-    if (this._blinkTimer <= 0 && this._blinkProgress < 0) {
-      this._blinkProgress = 0;
-    }
-    let blinkAmt = 0;
-    if (this._blinkProgress >= 0) {
-      this._blinkProgress += dt / 0.14;
-      if (this._blinkProgress >= 1) {
-        this._blinkProgress = -1;
-        this._blinkTimer = 2.6 + Math.random() * 2.8;
-      } else {
-        blinkAmt = Math.sin(this._blinkProgress * Math.PI);
+    // 1. Natural eye blink every 2.8 .. 5.4 seconds (skip when hidden in 1st-person)
+    if (!skipVisualExtras) {
+      this._blinkTimer -= dt;
+      if (this._blinkTimer <= 0 && this._blinkProgress < 0) {
+        this._blinkProgress = 0;
       }
-    }
-    for (let i = 0; i < this._upperLidPivots.length; i++) {
-      const p = this._upperLidPivots[i];
-      p.rotation.x = THREE.MathUtils.lerp(p.userData.openRotX, 0.42, blinkAmt);
+      let blinkAmt = 0;
+      if (this._blinkProgress >= 0) {
+        this._blinkProgress += dt / 0.14;
+        if (this._blinkProgress >= 1) {
+          this._blinkProgress = -1;
+          this._blinkTimer = 2.6 + Math.random() * 2.8;
+        } else {
+          blinkAmt = Math.sin(this._blinkProgress * Math.PI);
+        }
+      }
+      for (let i = 0; i < this._upperLidPivots.length; i++) {
+        const p = this._upperLidPivots[i];
+        p.rotation.x = THREE.MathUtils.lerp(p.userData.openRotX, 0.42, blinkAmt);
+      }
     }
 
     // 2. Posture baseline offsets (negative armX = slightly forward; armZ flares outward away from hips)
@@ -3056,6 +3079,9 @@ export class CharacterRig {
         headYaw,
         0
       );
+      if (this._actionState) {
+        this._applyActionPose(t, lookPitch, headYaw, true);
+      }
       if (this._handsUpActive) {
         this._applyHandsUpPose(t);
       } else if (this._drawActive) {
@@ -3064,15 +3090,17 @@ export class CharacterRig {
         this._applyAimingPose(lookPitch);
       }
 
-      updateClothPanels(this._clothPanels, dt, {
-        isMounted: true,
-        speed: absSpeed,
-        walkCycle: this._walkCycle,
-        turnVel,
-        animTime: this._animTime,
-        isCreator
-      });
-      this._updateHairPhysics(dt, { speed: absSpeed, turnVel, verticalVel, isMounted: true, isCreator });
+      if (!skipVisualExtras) {
+        updateClothPanels(this._clothPanels, dt, {
+          isMounted: true,
+          speed: absSpeed,
+          walkCycle: this._walkCycle,
+          turnVel,
+          animTime: this._animTime,
+          isCreator
+        });
+        this._updateHairPhysics(dt, { speed: absSpeed, turnVel, verticalVel, isMounted: true, isCreator });
+      }
       return;
     }
 
@@ -3142,10 +3170,17 @@ export class CharacterRig {
 
       const lSin = Math.sin(w);
       const rSin = Math.sin(w + Math.PI);
+      // Asymmetric limp cadence when leg is fractured or feet frostbitten
+      const lf = THREE.MathUtils.clamp(limpFactor, 0, 1);
+      const limpDip = lf > 0.15 ? Math.max(0, rSin) * 0.065 * lf : 0;
+      const limpTilt = lf > 0.15 ? Math.max(0, rSin) * 0.10 * lf : 0;
+      this.joints.pelvis.position.y = this._pelvisBaseY + bob - limpDip;
+      this.joints.pelvis.rotation.z += limpTilt;
+
       this.joints.leftHip.rotation.set(lSin * stride, 0, 0);
-      this.joints.rightHip.rotation.set(rSin * stride, 0, 0);
+      this.joints.rightHip.rotation.set(rSin * stride * (1 - lf * 0.42), 0, 0);
       this.joints.leftKnee.rotation.set(Math.max(0, -Math.cos(w) * 0.85 * amp + 0.18), 0, 0);
-      this.joints.rightKnee.rotation.set(Math.max(0, -Math.cos(w + Math.PI) * 0.85 * amp + 0.18), 0, 0);
+      this.joints.rightKnee.rotation.set(Math.max(0, -Math.cos(w + Math.PI) * 0.85 * amp * (1 - lf * 0.45) + 0.18 + lf * 0.14), 0, 0);
 
       this.joints.leftShoulder.rotation.set(rSin * armSwing, 0, -post.armZ * 0.85);
       if (isLeadingHorse) {
@@ -3201,6 +3236,22 @@ export class CharacterRig {
       }
     }
 
+    // Subtle cold shiver micro-tremor when freezing or frostbitten
+    if (shiverFactor > 0.12 && !isCreator) {
+      const sh = THREE.MathUtils.clamp(shiverFactor, 0, 1);
+      const tremA = Math.sin(t * 28.0) * 0.022 * sh;
+      const tremB = Math.cos(t * 23.5) * 0.018 * sh;
+      this.joints.chest.rotation.z += tremA;
+      this.joints.leftShoulder.rotation.x += tremB;
+      this.joints.rightShoulder.rotation.x -= tremB;
+      this.joints.head.rotation.z += tremA * 0.6;
+    }
+
+    // Layer timed & continuous procedural player action animations (mount, forage, panning, triage, drink, whoop, lasso...)
+    if (this._actionState) {
+      this._applyActionPose(t, lookPitch, lookYawOffset, false);
+    }
+
     if (this._handsUpActive) {
       this._applyHandsUpPose(t);
     } else if (this._drawActive) {
@@ -3209,15 +3260,245 @@ export class CharacterRig {
       this._applyAimingPose(lookPitch);
     }
 
-    updateClothPanels(this._clothPanels, dt, {
-      isMounted: false,
-      speed,
-      walkCycle: this._walkCycle,
-      turnVel,
-      animTime: this._animTime,
-      isCreator
-    });
-    this._updateHairPhysics(dt, { speed, turnVel, verticalVel, isMounted: false, isCreator });
+    if (!skipVisualExtras) {
+      updateClothPanels(this._clothPanels, dt, {
+        isMounted: false,
+        speed,
+        walkCycle: this._walkCycle,
+        turnVel,
+        animTime: this._animTime,
+        isCreator
+      });
+      this._updateHairPhysics(dt, { speed, turnVel, verticalVel, isMounted: false, isCreator });
+    }
+  }
+
+  /**
+   * Proportion-aware procedural action animation poses.
+   * - Scales all crouch/kneel pelvis drops by `this._pelvisBaseY` so short & tall characters keep boots grounded.
+   * - Applies `buildFlare` clearance on shoulders based on character build & bulky coats so arms never clip torso.
+   * - Animates `joints.head` gaze explicitly so 1st-person eye-tracking follows where the eyes naturally look!
+   */
+  _applyActionPose(t, lookPitch = 0, lookYawOffset = 0, isMounted = false) {
+    const act = this._actionState;
+    if (!act || !act.id) return;
+    const p = THREE.MathUtils.clamp(act.progress ?? 0, 0, 1);
+    const w = THREE.MathUtils.clamp(act.weight ?? 1, 0, 1);
+    if (w <= 0.001) return;
+
+    const smooth = (x) => {
+      const c = THREE.MathUtils.clamp(x, 0, 1);
+      return c * c * (3 - 2 * c);
+    };
+    const lerpJoint = (joint, tx, ty, tz, k = w) => {
+      joint.rotation.x = THREE.MathUtils.lerp(joint.rotation.x, tx, k);
+      joint.rotation.y = THREE.MathUtils.lerp(joint.rotation.y, ty, k);
+      joint.rotation.z = THREE.MathUtils.lerp(joint.rotation.z, tz, k);
+    };
+
+    // Build & bulky-coat arm clearance so slim & heavy characters both animate cleanly
+    const buildMap = { slim: 0.0, athletic: 0.03, average: 0.05, stocky: 0.10, heavy: 0.14 };
+    const coatBulk = (this.traits.outfit?.coat && this.traits.outfit.coat !== 'none') ? 0.04 : 0.0;
+    const flare = (buildMap[this.traits.build] ?? 0.05) + coatBulk;
+
+    // Anatomical sides on CharacterRig: leftShoulder (+X) = viewer right, rightShoulder (-X) = viewer left.
+    // Match existing conventions in _applyAimingPose/_applyDrawPose:
+    const rSh = this.joints.leftShoulder;
+    const rEl = this.joints.leftElbow;
+    const lSh = this.joints.rightShoulder;
+    const lEl = this.joints.rightElbow;
+    const pel = this.joints.pelvis;
+    const sp = this.joints.spine;
+    const ch = this.joints.chest;
+    const hd = this.joints.head;
+    const lHip = this.joints.leftHip;
+    const rHip = this.joints.rightHip;
+    const lKn = this.joints.leftKnee;
+    const rKn = this.joints.rightKnee;
+
+    const id = act.id;
+
+    if (id === 'mount' || id === 'dismount') {
+      // Timed horse mount (0->1) or dismount (1->0), arc scaled by horse height!
+      const u = id === 'mount' ? p : (1 - p);
+      const hScale = THREE.MathUtils.clamp(act.horseHeightScale || 1.0, 0.86, 1.18);
+      const stepUp = smooth(u / 0.38);
+      const legSwing = Math.sin(THREE.MathUtils.clamp((u - 0.28) / 0.56, 0, 1) * Math.PI);
+      const settle = smooth((u - 0.72) / 0.28);
+
+      // Pelvis settles smoothly into riding seat ratio at end of mount
+      const targetPelY = THREE.MathUtils.lerp(this._pelvisBaseY, this._pelvisBaseY * 0.22, settle) - stepUp * (1 - settle) * 0.08 * this._pelvisBaseY;
+      pel.position.y = THREE.MathUtils.lerp(pel.position.y, targetPelY, w);
+      lerpJoint(pel, -0.06 * settle, -0.25 * legSwing, 0.12 * legSwing);
+      lerpJoint(sp, 0.22 * stepUp * (1 - settle * 0.55), 0.12 * legSwing, -0.08 * legSwing);
+      lerpJoint(ch, 0.08 * (1 - settle), 0, 0);
+
+      // Left leg lifts into stirrup; right leg swings wide over croup (higher for tall horses!)
+      const swingLift = (1.12 + (hScale - 1.0) * 0.45) * legSwing;
+      lerpJoint(lHip, THREE.MathUtils.lerp(-0.95 * stepUp, -0.68, settle), 0.12 * settle, -0.34 * settle);
+      lerpJoint(lKn, THREE.MathUtils.lerp(1.22 * stepUp, 0.78, settle), 0, 0);
+      lerpJoint(rHip, THREE.MathUtils.lerp(-0.15 - swingLift, -0.68, settle), -0.20 * legSwing, THREE.MathUtils.lerp(0.88 * legSwing * hScale, 0.34, settle));
+      lerpJoint(rKn, THREE.MathUtils.lerp(0.55 * legSwing, 0.78, settle), 0, 0);
+
+      // Hands grip saddle pommel & cantle as you hoist up, then move to reins
+      lerpJoint(lSh, THREE.MathUtils.lerp(-1.05 * stepUp, -0.52, settle), -0.18, 0.16 + flare * 0.5);
+      lerpJoint(lEl, THREE.MathUtils.lerp(-0.68, -0.72, settle), 0, -0.12);
+      lerpJoint(rSh, THREE.MathUtils.lerp(-0.92 * stepUp, -0.52, settle), 0.18, -(0.18 + flare * 0.5));
+      lerpJoint(rEl, THREE.MathUtils.lerp(-0.62, -0.72, settle), 0, 0.12);
+
+      // Eyes glance down at stirrup/saddle while mounting, then level forward onto trail!
+      lerpJoint(hd, 0.28 * (1 - settle) * stepUp, -0.22 * legSwing, 0.05 * legSwing);
+      return;
+    }
+
+    if (id === 'forage' || id === 'harvest' || id === 'campfire_pitch' || id === 'splint' || id === 'extract_bullet') {
+      // Full-body proportional crouch / kneel down to ground
+      const inOut = Math.min(smooth(p / 0.22), smooth((1 - p) / 0.22));
+      const crouch = inOut * w;
+      const isKneel = id === 'campfire_pitch' || id === 'splint' || id === 'extract_bullet';
+      const dropFrac = isKneel ? 0.46 : 0.40;
+      pel.position.y = THREE.MathUtils.lerp(pel.position.y, this._pelvisBaseY * (1 - dropFrac), crouch);
+
+      lerpJoint(pel, 0.14, 0, 0, crouch);
+      lerpJoint(sp, isKneel ? 0.44 : 0.52, 0, 0, crouch);
+      lerpJoint(ch, 0.16, 0, 0, crouch);
+      lerpJoint(lHip, isKneel ? -1.32 : -1.16, 0.12, -0.10, crouch);
+      lerpJoint(rHip, isKneel ? -0.95 : -1.16, -0.12, 0.10, crouch);
+      lerpJoint(lKn, isKneel ? 2.10 : 1.92, 0, 0, crouch);
+      lerpJoint(rKn, isKneel ? 1.85 : 1.92, 0, 0, crouch);
+
+      // Distinct hand choreography per grounded action!
+      if (id === 'campfire_pitch') {
+        const strike = Math.sin(p * Math.PI * 6);
+        lerpJoint(lSh, -1.02, -0.26, 0.16 + flare, crouch);
+        lerpJoint(lEl, -0.92, 0, -0.18, crouch);
+        lerpJoint(rSh, -1.06 + strike * 0.26, 0.30, -(0.16 + flare), crouch);
+        lerpJoint(rEl, -0.98 - strike * 0.28, 0, 0.22, crouch);
+        lerpJoint(hd, 0.36 + strike * 0.04, 0, 0, crouch);
+      } else if (id === 'splint' || id === 'extract_bullet') {
+        const wrap = Math.sin(p * Math.PI * 5);
+        const flinch = id === 'extract_bullet' && p > 0.48 && p < 0.72 ? Math.sin(((p - 0.48) / 0.24) * Math.PI) : 0;
+        lerpJoint(lSh, -0.95, -0.22, 0.14 + flare, crouch);
+        lerpJoint(lEl, -0.88, 0, -0.16, crouch);
+        lerpJoint(rSh, -0.98 + wrap * 0.16, 0.28 + wrap * 0.14, -(0.14 + flare), crouch);
+        lerpJoint(rEl, -0.94 - wrap * 0.18, 0, 0.18, crouch);
+        lerpJoint(hd, 0.42 - flinch * 0.34, flinch * 0.12, flinch * 0.08, crouch);
+      } else {
+        // Forage branches/herbs or harvest meat: sweeping two-hand reach toward ground
+        const gather = Math.sin(p * Math.PI * 4);
+        lerpJoint(lSh, -1.25 + gather * 0.18, -0.16, 0.12 + flare, crouch);
+        lerpJoint(lEl, -0.45 - Math.abs(gather) * 0.25, 0, -0.10, crouch);
+        lerpJoint(rSh, -1.25 - gather * 0.18, 0.16, -(0.12 + flare), crouch);
+        lerpJoint(rEl, -0.45 - Math.abs(gather) * 0.25, 0, 0.10, crouch);
+        lerpJoint(hd, 0.34 + gather * 0.05, gather * 0.08, 0, crouch);
+      }
+      return;
+    }
+
+    if (id === 'gold_pan') {
+      // Continuous wading/crouching gold-panning swirl synced to the minigame rhythm!
+      const swirl = act.panPhase ?? (t * 4.5);
+      const sx = Math.sin(swirl);
+      const sy = Math.cos(swirl);
+      pel.position.y = THREE.MathUtils.lerp(pel.position.y, this._pelvisBaseY * 0.64, w);
+      lerpJoint(pel, 0.10, sx * 0.06, 0, w);
+      lerpJoint(sp, 0.38, sx * 0.08, sy * 0.03, w);
+      lerpJoint(ch, 0.12, sx * 0.06, 0, w);
+      lerpJoint(lHip, -0.92, 0.14, -0.12, w);
+      lerpJoint(rHip, -0.92, -0.14, 0.12, w);
+      lerpJoint(lKn, 1.54, 0, 0, w);
+      lerpJoint(rKn, 1.54, 0, 0, w);
+
+      // Both hands hold the wide iron pan in front and swirl it rhythmically
+      lerpJoint(lSh, -0.98 + sy * 0.10, -0.22 + sx * 0.14, 0.18 + flare, w);
+      lerpJoint(lEl, -0.86 + sx * 0.10, 0, -0.16, w);
+      lerpJoint(rSh, -0.98 - sy * 0.10, 0.22 + sx * 0.14, -(0.18 + flare), w);
+      lerpJoint(rEl, -0.86 - sx * 0.10, 0, 0.16, w);
+      lerpJoint(hd, 0.42 + sy * 0.03, sx * 0.06, 0, w);
+      return;
+    }
+
+    // --- Upper-Body Overlay Actions (work smoothly on foot OR mounted!) ---
+    const env = Math.min(smooth(p / 0.22), smooth((1 - p) / 0.24)) * w;
+
+    if (id === 'drink') {
+      // Lift canteen / coffee / whiskey to lips & tilt head back slightly
+      const sip = Math.sin(THREE.MathUtils.clamp((p - 0.18) / 0.64, 0, 1) * Math.PI);
+      lerpJoint(rSh, -1.48 - sip * 0.26, 0.36, -(0.22 + flare), env);
+      lerpJoint(rEl, -1.68 - sip * 0.18, 0, 0.26, env);
+      lerpJoint(ch, -0.08 * sip, -0.06 * sip, 0, env);
+      lerpJoint(hd, -0.34 * sip, -0.05 * sip, 0.04 * sip, env);
+      return;
+    }
+
+    if (id === 'eat') {
+      // Two rhythmic bites from right hand to mouth
+      const chew = Math.abs(Math.sin(p * Math.PI * 2));
+      lerpJoint(rSh, -1.12 - chew * 0.38, 0.34, -(0.18 + flare), env);
+      lerpJoint(rEl, -1.35 - chew * 0.46, 0, 0.24, env);
+      lerpJoint(hd, 0.12 * chew - 0.04, 0.04 * chew, 0, env);
+      return;
+    }
+
+    if (id === 'bandage' || id === 'poultice' || id === 'salve') {
+      // Hold left forearm across chest while right hand wraps/applies dressing
+      const wrap = Math.sin(p * Math.PI * 6);
+      lerpJoint(sp, (isMounted ? 0.12 : 0.16), 0, 0, env);
+      lerpJoint(lSh, -0.86, -0.44, 0.16 + flare, env);
+      lerpJoint(lEl, -1.28, 0, -0.22, env);
+      lerpJoint(rSh, -0.96 + wrap * 0.16, 0.48 + wrap * 0.18, -(0.18 + flare), env);
+      lerpJoint(rEl, -1.38 - wrap * 0.22, 0, 0.24, env);
+      lerpJoint(hd, 0.36 + wrap * 0.03, -0.10, 0.04, env);
+      return;
+    }
+
+    if (id === 'whoop') {
+      // Mounted Drover's Whoop ("HYAH!") — throw right arm overhead & wave forward!
+      const wave = Math.sin(p * Math.PI * 3.5);
+      lerpJoint(ch, 0.14, -0.14, -0.06, env);
+      lerpJoint(rSh, -2.72 + wave * 0.28, 0.18, -(0.36 + flare + wave * 0.22), env);
+      lerpJoint(rEl, -0.42 - Math.abs(wave) * 0.24, 0, 0.16, env);
+      lerpJoint(hd, -0.16, 0.06 * wave, -0.05, env);
+      return;
+    }
+
+    if (id === 'whistle') {
+      // Bring right fingers up to mouth for sharp horse whistle
+      lerpJoint(rSh, -1.52, 0.42, -(0.22 + flare), env);
+      lerpJoint(rEl, -1.82, 0, 0.24, env);
+      lerpJoint(hd, -0.14, 0.08, -0.05, env);
+      return;
+    }
+
+    if (id === 'lasso_throw') {
+      // Overhead rope spin (0..0.55) into snapping forward throw (0.55..1.0)!
+      if (p < 0.55) {
+        const twirl = (p / 0.55) * Math.PI * 3.5;
+        lerpJoint(ch, 0.06, -0.22, 0, env);
+        lerpJoint(rSh, -2.45 + Math.sin(twirl) * 0.24, 0.18, -(0.46 + flare + Math.cos(twirl) * 0.24), env);
+        lerpJoint(rEl, -0.58 + Math.cos(twirl) * 0.22, 0, 0.18, env);
+        lerpJoint(hd, -0.08, 0.12, 0, env);
+      } else {
+        const cast = smooth((p - 0.55) / 0.45);
+        lerpJoint(ch, 0.20 * cast, THREE.MathUtils.lerp(-0.22, 0.28, cast), 0, env);
+        lerpJoint(rSh, THREE.MathUtils.lerp(-2.35, -1.18, cast), 0.10, -(0.20 + flare), env);
+        lerpJoint(rEl, THREE.MathUtils.lerp(-0.52, -0.18, cast), 0, 0.06, env);
+        lerpJoint(hd, 0.06 * cast, -0.08 * cast, 0, env);
+      }
+      return;
+    }
+
+    if (id === 'lasso_yank') {
+      // Sharp two-handed lean-back haul to trip charging/fleeing cattle
+      const haul = Math.sin(p * Math.PI);
+      lerpJoint(sp, -0.24 * haul, 0.16 * haul, 0, env);
+      lerpJoint(ch, -0.14 * haul, 0.12 * haul, 0, env);
+      lerpJoint(lSh, -0.68 + haul * 0.52, -0.24, 0.22 + flare, env);
+      lerpJoint(lEl, -1.18 - haul * 0.35, 0, -0.14, env);
+      lerpJoint(rSh, -0.68 + haul * 0.52, 0.24, -(0.22 + flare), env);
+      lerpJoint(rEl, -1.18 - haul * 0.35, 0, 0.14, env);
+      lerpJoint(hd, -0.14 * haul, -0.08 * haul, 0.04 * haul, env);
+    }
   }
 
   /**

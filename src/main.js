@@ -386,12 +386,24 @@ controller.isGameplayBlocked = () =>
 controller.getStaminaRatio = () => survivalState.stamina / 100;
 controller.getLegImpairment = () => survivalState.getLegImpairmentFactor(Boolean(combat.getEquippedWeaponSpec()?.twoHanded));
 controller.hasLimp = () => controller.getLegImpairment() > 0.35;
+controller.getShiverFactor = () => {
+  const cold = survivalState.bodyTemp < 24 ? Math.min(1, (24 - survivalState.bodyTemp) / 18) : 0;
+  const frost = survivalState.getMaxFrostbite ? Math.min(1, survivalState.getMaxFrostbite() / 65) : 0;
+  return Math.max(cold, frost);
+};
 controller.isWeaponArmed = () => combat.isArmed();
 controller.isWeaponAiming = () => combat.isAiming();
 controller.onHorseFollowToast = (msg, tone) => survivalState.pushToast(msg, tone);
 controller.onDroverWhoop = () => {
   const dirX = Math.sin(controller.horseYaw);
   const dirZ = Math.cos(controller.horseYaw);
+  controller.startAction('whoop', {
+    duration: 0.68,
+    label: 'Drover’s Whoop',
+    upperBodyOnly: true,
+    cancellable: false,
+    gazeFollow: 0.50
+  });
   const res = herdHydrator.notifyDroverWhoop(controller.horsePosition, dirX, dirZ);
   audio.foley.playConsumeSound?.('whistle');
   if (res.movedCattle > 0) {
@@ -403,10 +415,34 @@ controller.onDroverWhoop = () => {
   }
 };
 controller.onToggleLasso = () => {
+  const hadRope = Boolean(herdHydrator.ropedEntity);
   camera.getWorldDirection(_playerLookDir);
-  herdHydrator.toggleLasso(controller.position, _playerLookDir, survivalState);
+  if (!hadRope) {
+    controller.startAction('lasso_throw', {
+      duration: 0.52,
+      label: 'Casting Lasso',
+      upperBodyOnly: true,
+      cancellable: false,
+      gazeFollow: 0.52,
+      onComplete: () => {
+        camera.getWorldDirection(_playerLookDir);
+        herdHydrator.toggleLasso(controller.position, _playerLookDir, survivalState);
+      }
+    });
+  } else {
+    herdHydrator.toggleLasso(controller.position, _playerLookDir, survivalState);
+  }
 };
 controller.onYankLasso = () => {
+  if (herdHydrator.ropedEntity) {
+    controller.startAction('lasso_yank', {
+      duration: 0.45,
+      label: 'Yanking Lasso',
+      upperBodyOnly: true,
+      cancellable: false,
+      gazeFollow: 0.58
+    });
+  }
   herdHydrator.yankLasso();
 };
 controller.onToggleCrewBar = () => {
@@ -457,7 +493,18 @@ controller.getExtraInteractionPrompt = () => {
       return {
         key: 'E',
         text: nearAnimal.label.replace(/^\[E\]\s*/, ''),
-        onTrigger: () => herdHydrator.harvestDeadAnimal(nearAnimal.entity, survivalState)
+        onTrigger: () => {
+          controller.startAction('harvest', {
+            duration: 1.45,
+            label: 'Harvesting Meat & Hide',
+            upperBodyOnly: false,
+            lockMovement: true,
+            cancellable: true,
+            gazeFollow: 0.86,
+            onComplete: () => herdHydrator.harvestDeadAnimal(nearAnimal.entity, survivalState),
+            onCancel: () => survivalState.pushToast('Stopped harvesting.', 'info')
+          });
+        }
       };
     }
     if (nearAnimal.kind === 'tame_wild_horse') {
@@ -500,9 +547,19 @@ controller.getExtraInteractionPrompt = () => {
         key: 'E',
         text: `Drink / Refill Canteen at ${panSpot.riverName} · (Need Iron Gold Pan $8 to pan ${panSpot.name})`,
         onTrigger: () => {
-          if (survivalState.refillCanteen(panSpot.riverName)) {
-            audio.foley.playConsumeSound?.('drink');
-          }
+          controller.startAction('forage', {
+            duration: 0.95,
+            label: `Drinking from ${panSpot.riverName}`,
+            upperBodyOnly: false,
+            lockMovement: true,
+            cancellable: true,
+            gazeFollow: 0.80,
+            onComplete: () => {
+              if (survivalState.refillCanteen(panSpot.riverName)) {
+                audio.foley.playConsumeSound?.('drink');
+              }
+            }
+          });
         }
       };
     }
@@ -521,9 +578,19 @@ controller.getExtraInteractionPrompt = () => {
         ? `Refill Brass Canteen & Drink — ${waterSrc.name}`
         : `Drink Fresh Water — ${waterSrc.name}`,
       onTrigger: () => {
-        if (survivalState.refillCanteen(waterSrc.name)) {
-          audio.foley.playConsumeSound?.('drink');
-        }
+        controller.startAction('forage', {
+          duration: 0.95,
+          label: `Refilling at ${waterSrc.name}`,
+          upperBodyOnly: false,
+          lockMovement: true,
+          cancellable: true,
+          gazeFollow: 0.80,
+          onComplete: () => {
+            if (survivalState.refillCanteen(waterSrc.name)) {
+              audio.foley.playConsumeSound?.('drink');
+            }
+          }
+        });
       }
     };
   }
@@ -561,9 +628,20 @@ controller.getExtraInteractionPrompt = () => {
               ? 'Forage Deadfall Branches (Campfire Fuel · Field Splint · Crutch)'
               : 'Forage Wild Yarrow & Sage (Herbal Poultice · Salve · Compress)',
             onTrigger: () => {
-              const res = survivalState.forageWilderness(forageKind, cellKey);
-              if (res.ok) audio.foley.playConsumeSound?.('eat');
-              else if (res.reason) survivalState.pushToast(res.reason, 'info');
+              controller.startAction('forage', {
+                duration: 1.15,
+                label: isWood ? 'Gathering Deadfall Branches' : 'Gathering Wild Yarrow & Sage',
+                upperBodyOnly: false,
+                lockMovement: true,
+                cancellable: true,
+                gazeFollow: 0.86,
+                onComplete: () => {
+                  const res = survivalState.forageWilderness(forageKind, cellKey);
+                  if (res.ok) audio.foley.playConsumeSound?.('eat');
+                  else if (res.reason) survivalState.pushToast(res.reason, 'info');
+                },
+                onCancel: () => survivalState.pushToast('Stopped foraging.', 'info')
+              });
             }
           };
         }

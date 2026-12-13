@@ -2923,6 +2923,54 @@
         gap: 8px;
         margin-top: 6px;
       }
+
+      /* Minimal Timed Action Progress Pill (Bandaging, Foraging, Mounting, Campfire, etc.) */
+      #action-progress-bar {
+        position: fixed;
+        bottom: 122px;
+        left: 50%;
+        transform: translateX(-50%);
+        min-width: 240px;
+        max-width: 340px;
+        background: rgba(18, 14, 10, 0.84);
+        border: 1px solid rgba(241, 198, 129, 0.48);
+        border-radius: 9px;
+        padding: 7px 12px;
+        color: #f6ead4;
+        z-index: 13;
+        display: none;
+        pointer-events: none;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+        backdrop-filter: blur(5px);
+      }
+      #action-progress-bar.visible { display: block; }
+      .apb-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 10px;
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #ffe2a1;
+        margin-bottom: 5px;
+      }
+      .apb-hint {
+        font-size: 10px;
+        font-weight: 500;
+        color: rgba(244, 234, 216, 0.72);
+      }
+      .apb-track {
+        height: 5px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.14);
+        overflow: hidden;
+      }
+      #action-progress-fill {
+        height: 100%;
+        width: 0%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #d99443, #f6d38b);
+      }
     </style>
   </head>
   <body>
@@ -3109,6 +3157,13 @@
       <div class="wc-slots" id="hud-weapon-slots"></div>
     </div>
     <div id="panning-minigame"></div>
+    <div id="action-progress-bar" aria-live="polite">
+      <div class="apb-head">
+        <span id="action-progress-label">Bandaging...</span>
+        <span class="apb-hint" id="action-progress-hint">Shift to Cancel</span>
+      </div>
+      <div class="apb-track"><div id="action-progress-fill"></div></div>
+    </div>
     <div id="reticle-target-pill"></div>
     <div id="crew-order-bar">
       <div id="crew-order-title">Crew Orders (Press 1–4 · Z Close)</div>
