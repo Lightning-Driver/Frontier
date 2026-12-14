@@ -1038,9 +1038,8 @@ let _sharedVegMat = null;
 
 function getSharedVegMaterial() {
   if (!_sharedVegMat) {
-    _sharedVegMat = new THREE.MeshStandardMaterial({
+    _sharedVegMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
-      roughness: 0.93,
       flatShading: true,
       vertexColors: true
     });

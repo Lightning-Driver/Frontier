@@ -984,6 +984,12 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
   let frames = 0;
   let fpsAccum = 0;
   let currentFps = 60;
+  let lastHudTimeText = '';
+  let lastDevClockText = '';
+  let lastDevSliderVal = '';
+  let lastContractHtml = '';
+  let lastContractHidden = true;
+  let devStatsAccum = 0;
 
   // Compact Active Contract HUD badge (top-left, only visible when on an active job/caravan)
   const contractBadge = document.createElement('div');
@@ -1134,11 +1140,22 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
       }
 
       const { clock, phase } = lighting.getTimeLabel();
-      hudTime.textContent = `${clock} — ${phase}${lighting.paused ? ' (Paused)' : ''}`;
-      devTimeVal.textContent = clock;
+      const nextHudTime = `${clock} — ${phase}${lighting.paused ? ' (Paused)' : ''}`;
+      if (nextHudTime !== lastHudTimeText) {
+        lastHudTimeText = nextHudTime;
+        hudTime.textContent = nextHudTime;
+      }
+      if (clock !== lastDevClockText) {
+        lastDevClockText = clock;
+        devTimeVal.textContent = clock;
+      }
 
       if (!isDraggingTime) {
-        devTimeSlider.value = lighting.timeHours.toFixed(2);
+        const nextSliderVal = lighting.timeHours.toFixed(2);
+        if (nextSliderVal !== lastDevSliderVal) {
+          lastDevSliderVal = nextSliderVal;
+          devTimeSlider.value = nextSliderVal;
+        }
       }
 
       if (interactionPrompt) {
@@ -1174,25 +1191,35 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
       }
 
       if (controller.devMode) {
-        const p = controller.position;
-        const calls = renderer ? renderer.info.render.calls : '-';
-        const tris = renderer ? `${(renderer.info.render.triangles / 1000).toFixed(1)}k` : '-';
-        const chunks = terrainStreamer ? terrainStreamer.getChunkCount() : '-';
-        const hydrCount = npcHydrator ? ` · 3D: ${npcHydrator.getActiveCount()}` : '';
-        const npcNote = npcSim ? `<br />NPCs: ${npcSim.groups.length} groups · ${npcSim.registry.poolSize - npcSim.registry.dormantIds.length}/${npcSim.registry.poolSize} active${hydrCount}` : '';
-        devStats.innerHTML =
-          `Pos: ${p.x.toFixed(0)}, ${p.y.toFixed(1)}, ${p.z.toFixed(0)}<br />` +
-          `Zone: ${loc.title}<br />` +
-          `Chunks: ${chunks} · Draws: ${calls} · Tris: ${tris}${npcNote}`;
+        devStatsAccum += dt;
+        if (devStatsAccum >= 0.2) {
+          devStatsAccum = 0;
+          const p = controller.position;
+          const calls = renderer ? renderer.info.render.calls : '-';
+          const tris = renderer ? `${(renderer.info.render.triangles / 1000).toFixed(1)}k` : '-';
+          const chunks = terrainStreamer ? terrainStreamer.getChunkCount() : '-';
+          const hydrCount = npcHydrator ? ` · 3D: ${npcHydrator.getActiveCount()}` : '';
+          const npcNote = npcSim ? `<br />NPCs: ${npcSim.groups.length} groups · ${npcSim.registry.poolSize - npcSim.registry.dormantIds.length}/${npcSim.registry.poolSize} active${hydrCount}` : '';
+          devStats.innerHTML =
+            `Pos: ${p.x.toFixed(0)}, ${p.y.toFixed(1)}, ${p.z.toFixed(0)}<br />` +
+            `Zone: ${loc.title}<br />` +
+            `Chunks: ${chunks} · Draws: ${calls} · Tris: ${tris}${npcNote}`;
+        }
       }
 
       // Update Active Contract HUD Badge
       const activeJob = dialogueDeps.contractSystem?.getActiveContract?.();
       const hideJob = !activeJob || controller.isInPortraitMode() || controller.devMode || document.body.classList.contains('permadeath-active');
       if (hideJob) {
-        contractBadge.style.display = 'none';
+        if (!lastContractHidden) {
+          lastContractHidden = true;
+          contractBadge.style.display = 'none';
+        }
       } else {
-        contractBadge.style.display = 'block';
+        if (lastContractHidden) {
+          lastContractHidden = false;
+          contractBadge.style.display = 'block';
+        }
         const distM = Math.hypot(controller.position.x - activeJob.destX, controller.position.z - activeJob.destZ);
         const distStr = distM >= 1000 ? `${(distM / 1000).toFixed(1)} km` : `${Math.round(distM)} m`;
         let statusLine = `Destination: ${activeJob.destName} (${distStr})`;
@@ -1214,9 +1241,13 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
           statusLine = `Flank shift ${pct}% complete · Ride near the herd & watch for rustlers`;
         }
         const payStr = activeJob.rewardCash > 0 ? ` · Pay $${activeJob.rewardCash}` : '';
-        contractBadge.innerHTML =
+        const nextContractHtml =
           `<div style="color:#f0c674;font-weight:700;letter-spacing:0.3px;">📜 ${activeJob.title}${payStr}</div>` +
           `<div style="color:#d6c7ae;font-size:11px;margin-top:2px;">${statusLine}</div>`;
+        if (nextContractHtml !== lastContractHtml) {
+          lastContractHtml = nextContractHtml;
+          contractBadge.innerHTML = nextContractHtml;
+        }
       }
 
       // 46m Reticle Target Pill (for Hired Cowboys & Stray Cattle — enables zero-pause mounted [Z] targeting!)

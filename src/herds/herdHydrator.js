@@ -1260,7 +1260,18 @@ export class HerdHydrator {
         pLive++;
       }
 
-      // 3-Tier Distance LOD for procedural rig skeletal animation
+      // 3-Tier Distance LOD for procedural rig skeletal animation & shadow casting
+      const wantShadow = distToPlayer < 36;
+      if (ent._shadowLodEnabled !== wantShadow && ent.rig?.group) {
+        ent._shadowLodEnabled = wantShadow;
+        ent.rig.group.traverse((obj) => {
+          if (!obj.isMesh) return;
+          if (obj.userData._origCastShadow === undefined) {
+            obj.userData._origCastShadow = Boolean(obj.castShadow);
+          }
+          obj.castShadow = wantShadow && obj.userData._origCastShadow;
+        });
+      }
       const lodInterval = distToPlayer < 48 ? 0 : distToPlayer < 95 ? 0.05 : 0.11;
       ent.lodAccum += cDt;
       if (ent.lodAccum >= lodInterval) {

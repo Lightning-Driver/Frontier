@@ -306,7 +306,7 @@ export function getTerrainHeight(x, z) {
 // =============================================================================
 const CHUNK_SIZE = 128;
 const VIEW_CHUNKS = 9;
-const MAX_CHUNKS_PER_FRAME = 4;
+const MAX_CHUNKS_PER_FRAME = 1;
 
 const C_SEABOARD_LO = new THREE.Color(0x586b3a);
 const C_SEABOARD_HI = new THREE.Color(0x768546);
@@ -345,9 +345,9 @@ function ensureSharedChunkAssets() {
   _sharedRockGeo = new THREE.DodecahedronGeometry(1.0, 0);
 
   _sharedRockMats = {
-    granite: new THREE.MeshStandardMaterial({ color: 0x6f6860, roughness: 0.94, flatShading: true }),
-    sandstone: new THREE.MeshStandardMaterial({ color: 0xa65838, roughness: 0.92, flatShading: true }),
-    mossy: new THREE.MeshStandardMaterial({ color: 0x5c6252, roughness: 0.95, flatShading: true })
+    granite: new THREE.MeshLambertMaterial({ color: 0x6f6860, flatShading: true }),
+    sandstone: new THREE.MeshLambertMaterial({ color: 0xa65838, flatShading: true }),
+    mossy: new THREE.MeshLambertMaterial({ color: 0x5c6252, flatShading: true })
   };
 }
 
@@ -597,8 +597,9 @@ function populateChunkProps(chunkGroup, cx, cz, lod, localColliders) {
   const vegBuckets = new Map();
 
   const isDetailLod = lod === 0;
-  const treeAttempts = isDetailLod ? 46 : 22;
-  const rockAttempts = isDetailLod ? 14 : 6;
+  // Match tree & rock density across LOD 0 and LOD 1 (same InstancedMesh draw calls, zero mid-range pop-in!)
+  const treeAttempts = 46;
+  const rockAttempts = 14;
   const vegAttempts = isDetailLod ? getChunkVegetationAttempts(mw.getBiomeWeights(cx, cz)) : 0;
   const hv = mw.hiddenValley;
 
@@ -950,8 +951,8 @@ export function createTerrainStreamer(scene, staticColliders = null) {
   }
 
   function desiredLodForDist(chebDist) {
-    if (chebDist <= 2) return 0;
-    if (chebDist <= 5) return 1;
+    if (chebDist <= 1) return 0;
+    if (chebDist <= 4) return 1;
     return 2;
   }
 
@@ -976,9 +977,18 @@ export function createTerrainStreamer(scene, staticColliders = null) {
     return { ix, iz, cx, cz, lod, group, colliders: localColliders };
   }
 
+  let lastPIx = NaN;
+  let lastPIz = NaN;
+  let hasPendingBuilds = true;
+
   function update(playerPos, { burstImmediate = false } = {}) {
     const pIx = Math.floor(playerPos.x / CHUNK_SIZE);
     const pIz = Math.floor(playerPos.z / CHUNK_SIZE);
+    if (!burstImmediate && !hasPendingBuilds && pIx === lastPIx && pIz === lastPIz) {
+      return;
+    }
+    lastPIx = pIx;
+    lastPIz = pIz;
     const bounds = mw.bounds;
 
     const needed = new Set();
@@ -1029,6 +1039,9 @@ export function createTerrainStreamer(scene, staticColliders = null) {
         }
         activeChunks.set(item.key, buildChunk(item.ix, item.iz, item.targetLod));
       }
+      hasPendingBuilds = buildQueue.length > count;
+    } else {
+      hasPendingBuilds = false;
     }
   }
 

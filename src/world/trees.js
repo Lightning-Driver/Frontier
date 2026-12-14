@@ -1624,14 +1624,12 @@ export function getSpeciesPrototype(speciesId) {
     variants.push(built);
   }
 
-  const barkMat = new THREE.MeshStandardMaterial({
+  const barkMat = new THREE.MeshLambertMaterial({
     color: config.barkColor,
-    roughness: 0.93,
     flatShading: true
   });
-  const foliageMat = new THREE.MeshStandardMaterial({
+  const foliageMat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
-    roughness: config.snowCap ? 0.82 : 0.89,
     flatShading: true,
     vertexColors: hasFoliageVertexColors
   });

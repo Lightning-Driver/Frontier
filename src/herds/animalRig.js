@@ -6,6 +6,7 @@
 
 import * as THREE from 'three';
 import { ANIMAL_SPECIES } from './animalSchema.js';
+import { mergeStaticGroupByMaterial } from '../world/village/meshOptimizer.js';
 
 function createSeededRand(seed) {
   let s = (seed >>> 0) || 1865;
@@ -312,6 +313,13 @@ export class AnimalRig {
     tuft.position.set(0, -0.62 * sc, -0.09 * sc);
     tailPiv.add(tuft);
     this.joints.tail = tailPiv;
+
+    // Collapse static meshes on head and legs before attaching invisible combat hitboxes
+    mergeStaticGroupByMaterial(headPivot);
+    mergeStaticGroupByMaterial(this.joints.fl);
+    mergeStaticGroupByMaterial(this.joints.fr);
+    mergeStaticGroupByMaterial(this.joints.bl);
+    mergeStaticGroupByMaterial(this.joints.br);
 
     // 5. Simplified Anatomical Hitboxes for CombatSystem Ballistics (Head / Chest Vitals / Body)
     const hbMat = this._trackMat(new THREE.MeshBasicMaterial({ visible: false }));

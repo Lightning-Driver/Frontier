@@ -137,9 +137,9 @@ export class DayNightLighting {
     this.interiorZones = []; // World-space Box3s for building interiors (smooth ambient dimming)
     this.indoorFactor = 0.0;
 
-    // Fixed GPU PointLight pool (14 non-shadow + 1 lazy shadow-casting interior light) -> wide night reach at 60 FPS!
+    // Fixed GPU PointLight pool (7 non-shadow + 1 lazy shadow-casting interior light) -> wide night reach with half the shader loop!
     this._lightPool = [];
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 7; i++) {
       const pl = new THREE.PointLight(0xffa44a, 0, 20, 2.0);
       pl.visible = true;
       scene.add(pl);
@@ -516,11 +516,13 @@ export class DayNightLighting {
     const keySunInt = THREE.MathUtils.lerp(k0.sunInt, k1.sunInt, t);
     const nextSunInt = keySunInt * sunElevWeight;
     this.sunLight.intensity = Number.isFinite(nextSunInt) ? nextSunInt : 2.0;
-    // Skip sun shadow map updates at deep night when sun is off; force refresh after any teleport
-    this.sunLight.shadow.autoUpdate = this.sunLight.intensity > 0.02;
-    if (teleported && this.sunLight.intensity > 0.02) {
+    // Throttle sun shadow map updates (~20 Hz) and skip at deep night when sun is off; force refresh on frame 0 or teleport
+    this.sunLight.shadow.autoUpdate = false;
+    this._sunShadowFrame = this._sunShadowFrame ?? 0;
+    if (this.sunLight.intensity > 0.02 && (teleported || (this._sunShadowFrame % 3) === 0)) {
       this.sunLight.shadow.needsUpdate = true;
     }
+    this._sunShadowFrame++;
 
     const moonLightDir = new THREE.Vector3(moonDir.x, Math.max(moonDir.y, 0.26), moonDir.z).normalize();
     this.moonLight.target.position.set(anchorX, anchorY, anchorZ);

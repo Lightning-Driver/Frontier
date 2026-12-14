@@ -182,7 +182,6 @@ export function applyRunCache(saved, {
   worldFeatures?.ensureBuiltNear(px, pz);
 
   const viewMode = saved.player.viewMode || 'third_person';
-  controller.enterGameplay(viewMode);
   controller.yaw = Number.isFinite(saved.player.yaw) ? saved.player.yaw : 0;
   controller.bodyYaw = Number.isFinite(saved.player.bodyYaw) ? saved.player.bodyYaw : controller.yaw;
   controller.pitch = Number.isFinite(saved.player.pitch) ? saved.player.pitch : 0;
@@ -202,8 +201,13 @@ export function applyRunCache(saved, {
   controller.velocity.set(0, 0, 0);
   controller.grounded = true;
 
+  // Snap straight into gameplay camera at the restored coordinates (no flight from Port Merrick)
+  controller.enterGameplay(viewMode, { faceWestAtSpawn: false, instant: true });
+
   if (saved.player.isMounted && !controller.isMounted) {
     controller.mountHorse?.({ instant: true });
+    controller._syncRigTransforms?.();
+    controller._syncCamera?.(1.0);
   }
 
   return true;

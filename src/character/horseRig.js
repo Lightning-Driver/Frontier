@@ -5,6 +5,7 @@ import {
   sanitizeHorseTraits
 } from './horseSchema.js';
 import { HitboxController } from './hitboxes.js';
+import { mergeStaticGroupByMaterial } from '../world/village/meshOptimizer.js';
 
 // ============================================================================
 // Procedural Equine Coat, Face Marking & Eye Canvas Textures
@@ -1006,6 +1007,14 @@ export class HorseRig {
         type: 'capsule', radius: kneeR * 0.95, length: lowerLegLen * 0.88, offset: [0, -lowerLegLen * 0.5, 0]
       });
     }
+
+    // Collapse static meshes within each articulated limb/body part group (~44+ draws -> ~12-16 draws per horse)
+    mergeStaticGroupByMaterial(this.parts.tackGroup);
+    mergeStaticGroupByMaterial(this.parts.headGroup);
+    for (const ls of legSpecs) {
+      mergeStaticGroupByMaterial(this.parts[`${ls.key}Upper`]);
+      mergeStaticGroupByMaterial(this.parts[`${ls.key}Lower`]);
+    }
   }
 
   _rebuildManeAndTail() {
@@ -1108,6 +1117,7 @@ export class HorseRig {
         link.castShadow = true;
         upperPivot.add(link);
       }
+      mergeStaticGroupByMaterial(upperPivot);
     } else {
       const uCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0, 0, 0),

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { FACE_SHAPES, sanitizeCharacterTraits } from './characterSchema.js';
 import { hatTucksHairCrown, sanitizeOutfit } from './clothingSchema.js';
+import { mergeStaticGroupByMaterial } from '../world/village/meshOptimizer.js';
 import {
   buildBeltAssembly,
   buildBootAssembly,
@@ -2239,6 +2240,57 @@ export class CharacterRig {
     this.mats.buckle.color.set(o.buckleColor);
     this.mats.chapsDouble.color.set(o.chapsColor);
     this.mats.boot.color.set(o.bootColor);
+
+    // Snapshot dry colors & roughnesses so per-zone wetness can darken & gloss wet garments cleanly!
+    const keys = ['boot', 'pants', 'pantsDouble', 'chapsDouble', 'woolly', 'shirt', 'shirtDouble', 'vest', 'coat', 'coatDouble'];
+    this._dryMatSnapshot = {};
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const m = this.mats[k];
+      if (m) {
+        this._dryMatSnapshot[k] = {
+          color: m.color.clone(),
+          roughness: m.roughness ?? 0.85
+        };
+      }
+    }
+    this._lastWetVisuals = null;
+  }
+
+  /**
+   * Subtle per-zone wet darkening & glossy sheen on boots, pants/chaps, and shirt/vest/coat.
+   * Restores exact dry colors & roughness as each zone dries!
+   */
+  setWetnessVisuals(zones) {
+    if (!zones || !this._dryMatSnapshot) return;
+    const f = THREE.MathUtils.clamp((zones.feet || 0) / 100, 0, 1);
+    const l = THREE.MathUtils.clamp((zones.legs || 0) / 100, 0, 1);
+    const t = THREE.MathUtils.clamp((zones.torso || 0) / 100, 0, 1);
+    const prev = this._lastWetVisuals;
+    if (prev && Math.abs(prev.f - f) < 0.015 && Math.abs(prev.l - l) < 0.015 && Math.abs(prev.t - t) < 0.015) {
+      return;
+    }
+    this._lastWetVisuals = { f, l, t };
+
+    const applyMat = (key, wetAmt, darkenMax, minRough) => {
+      const m = this.mats[key];
+      const base = this._dryMatSnapshot[key];
+      if (!m || !base) return;
+      const mult = 1.0 - wetAmt * darkenMax;
+      m.color.setRGB(base.color.r * mult, base.color.g * mult, base.color.b * mult);
+      m.roughness = THREE.MathUtils.lerp(base.roughness, minRough, wetAmt);
+    };
+
+    applyMat('boot', f, 0.30, 0.24);
+    applyMat('pants', l, 0.32, 0.38);
+    applyMat('pantsDouble', l, 0.32, 0.38);
+    applyMat('chapsDouble', l, 0.28, 0.30);
+    applyMat('woolly', l, 0.34, 0.55);
+    applyMat('shirt', t, 0.30, 0.42);
+    applyMat('shirtDouble', t, 0.30, 0.42);
+    applyMat('vest', t, 0.30, 0.40);
+    applyMat('coat', t, 0.32, 0.34);
+    applyMat('coatDouble', t, 0.32, 0.34);
   }
 
   _rebuildFaceTexture() {
@@ -2583,6 +2635,21 @@ export class CharacterRig {
     this.hitboxes.addHitbox(this.joints.rightKnee, 'right_leg', {
       type: 'capsule', radius: kneeR * 1.06, length: (shinLen + ankleH * 0.7) * 0.86, offset: [0, -shinLen * 0.52, 0]
     });
+
+    // Collapse rigid meshes per articulated limb/body part group (keeps hitboxes & animated coatTailGroup untouched)
+    mergeStaticGroupByMaterial(this.parts.pelvisMeshGroup);
+    mergeStaticGroupByMaterial(this.parts.torsoMeshGroup);
+    mergeStaticGroupByMaterial(this.parts.neckwearGroup);
+    mergeStaticGroupByMaterial(this.parts.vestGroup);
+    mergeStaticGroupByMaterial(this.parts.coatGroup);
+    mergeStaticGroupByMaterial(this.parts.leftUpperArm);
+    mergeStaticGroupByMaterial(this.parts.rightUpperArm);
+    mergeStaticGroupByMaterial(this.parts.leftForearm);
+    mergeStaticGroupByMaterial(this.parts.rightForearm);
+    mergeStaticGroupByMaterial(this.parts.leftThigh);
+    mergeStaticGroupByMaterial(this.parts.rightThigh);
+    mergeStaticGroupByMaterial(this.parts.leftShin);
+    mergeStaticGroupByMaterial(this.parts.rightShin);
   }
 
   _rebuildHeadBase() {
@@ -2611,15 +2678,19 @@ export class CharacterRig {
   _rebuildFaceFeatures() {
     this._clearGroup(this.parts.noseGroup);
     this.parts.noseGroup.add(buildNoseAssembly(this.traits, this.mats.skin));
+    mergeStaticGroupByMaterial(this.parts.noseGroup);
 
     this._clearGroup(this.parts.mouthGroup);
     this.parts.mouthGroup.add(buildMouthAssembly(this.traits));
+    mergeStaticGroupByMaterial(this.parts.mouthGroup);
 
     this._clearGroup(this.parts.browsGroup);
     this.parts.browsGroup.add(buildEyebrowsAssembly(this.traits, this.mats.hair));
+    mergeStaticGroupByMaterial(this.parts.browsGroup);
 
     this._clearGroup(this.parts.earsGroup);
     this.parts.earsGroup.add(buildEarsAssembly(this.traits, this.mats.skin));
+    mergeStaticGroupByMaterial(this.parts.earsGroup);
   }
 
   _rebuildHair() {
@@ -2627,6 +2698,17 @@ export class CharacterRig {
     const built = buildHairAssembly(this.traits, this.mats.hair, this.mats.hairAlt, this.mats.tie);
     this._hairPhysics = built.physicsChains;
     this.parts.hairGroup.add(built.group);
+    for (let i = 0; i < this._hairPhysics.length; i++) {
+      this._hairPhysics[i].pivot.userData.skipMerge = true;
+    }
+    mergeStaticGroupByMaterial(this.parts.hairGroup);
+    for (let i = 0; i < this._hairPhysics.length; i++) {
+      const piv = this._hairPhysics[i].pivot;
+      const hadSkip = piv.userData.skipMerge;
+      piv.userData.skipMerge = false;
+      mergeStaticGroupByMaterial(piv);
+      piv.userData.skipMerge = hadSkip;
+    }
   }
 
   _rebuildBeard() {
@@ -2634,15 +2716,28 @@ export class CharacterRig {
     const built = buildBeardAssembly(this.traits, this.mats.beard, this.mats.beardAlt);
     this._beardPhysics = built.physicsChains;
     this.parts.beardGroup.add(built.group);
+    for (let i = 0; i < this._beardPhysics.length; i++) {
+      this._beardPhysics[i].pivot.userData.skipMerge = true;
+    }
+    mergeStaticGroupByMaterial(this.parts.beardGroup);
+    for (let i = 0; i < this._beardPhysics.length; i++) {
+      const piv = this._beardPhysics[i].pivot;
+      const hadSkip = piv.userData.skipMerge;
+      piv.userData.skipMerge = false;
+      mergeStaticGroupByMaterial(piv);
+      piv.userData.skipMerge = hadSkip;
+    }
   }
 
   _rebuildHeadClothing() {
     const fp = getFaceShapeParams(this.traits);
     this._clearGroup(this.parts.hatGroup);
     this.parts.hatGroup.add(buildHatAssembly(this.traits, this.mats, fp));
+    mergeStaticGroupByMaterial(this.parts.hatGroup);
 
     this._clearGroup(this.parts.eyewearGroup);
     this.parts.eyewearGroup.add(buildEyewearAssembly(this.traits, this.mats, fp, sampleFrontHeadZ));
+    mergeStaticGroupByMaterial(this.parts.eyewearGroup);
   }
 
   _rebuildAll() {
@@ -3110,6 +3205,7 @@ export class CharacterRig {
       this.joints.pelvis.position.y = this._pelvisBaseY;
       this.joints.pelvis.rotation.set(0, 0, 0);
       this.joints.spine.rotation.set(0.08, 0, 0);
+      this.joints.chest.rotation.set(post.chestX, 0, 0);
       this.joints.leftShoulder.rotation.set(-1.35 + s * 0.65, 0, -0.12);
       this.joints.rightShoulder.rotation.set(-1.35 - s * 0.65, 0, 0.12);
       this.joints.leftElbow.rotation.set(-0.75 + s * 0.35, 0, 0);
@@ -3134,6 +3230,7 @@ export class CharacterRig {
       this.joints.pelvis.position.y = this._pelvisBaseY;
       this.joints.pelvis.rotation.set(0, 0, 0);
       this.joints.spine.rotation.set(0.10 - jumpLift * 0.2, 0, 0);
+      this.joints.chest.rotation.set(post.chestX, 0, 0);
       this.joints.leftHip.rotation.set(-0.45 - jumpLift * 0.4, 0, 0);
       this.joints.rightHip.rotation.set(0.25, 0, 0);
       this.joints.leftKnee.rotation.set(0.85, 0, 0);
@@ -3167,6 +3264,7 @@ export class CharacterRig {
 
       const forwardLean = post.spineX + (isSprinting ? 0.16 : 0.06) * amp;
       this.joints.spine.rotation.set(forwardLean, -Math.sin(w) * 0.10 * amp, 0);
+      this.joints.chest.rotation.set(post.chestX + breath * 0.012, 0, 0);
 
       const lSin = Math.sin(w);
       const rSin = Math.sin(w + Math.PI);
@@ -3319,26 +3417,33 @@ export class CharacterRig {
     const id = act.id;
 
     if (id === 'mount' || id === 'dismount') {
-      // Timed horse mount (0->1) or dismount (1->0), arc scaled by horse height!
-      const u = id === 'mount' ? p : (1 - p);
+      // Timed horse mount (0->1) or dismount (1->0), side-aware (left or right stirrup) & scaled by horse height!
+      const rawU = id === 'mount' ? THREE.MathUtils.clamp((p - 0.24) / 0.76, 0, 1) : (1 - p);
+      const isRightSide = act.mountSide === 'right';
+      const sSign = isRightSide ? -1 : 1;
       const hScale = THREE.MathUtils.clamp(act.horseHeightScale || 1.0, 0.86, 1.18);
-      const stepUp = smooth(u / 0.38);
-      const legSwing = Math.sin(THREE.MathUtils.clamp((u - 0.28) / 0.56, 0, 1) * Math.PI);
-      const settle = smooth((u - 0.72) / 0.28);
+      const stepUp = smooth(rawU / 0.38);
+      const legSwing = Math.sin(THREE.MathUtils.clamp((rawU - 0.28) / 0.56, 0, 1) * Math.PI);
+      const settle = smooth((rawU - 0.72) / 0.28);
 
       // Pelvis settles smoothly into riding seat ratio at end of mount
       const targetPelY = THREE.MathUtils.lerp(this._pelvisBaseY, this._pelvisBaseY * 0.22, settle) - stepUp * (1 - settle) * 0.08 * this._pelvisBaseY;
       pel.position.y = THREE.MathUtils.lerp(pel.position.y, targetPelY, w);
-      lerpJoint(pel, -0.06 * settle, -0.25 * legSwing, 0.12 * legSwing);
-      lerpJoint(sp, 0.22 * stepUp * (1 - settle * 0.55), 0.12 * legSwing, -0.08 * legSwing);
+      lerpJoint(pel, -0.06 * settle, -0.25 * legSwing * sSign, 0.12 * legSwing * sSign);
+      lerpJoint(sp, 0.22 * stepUp * (1 - settle * 0.55), 0.12 * legSwing * sSign, -0.08 * legSwing * sSign);
       lerpJoint(ch, 0.08 * (1 - settle), 0, 0);
 
-      // Left leg lifts into stirrup; right leg swings wide over croup (higher for tall horses!)
+      // Stirrup leg steps up first; outer leg swings wide over the horse's croup (mirroring cleanly left vs right!)
       const swingLift = (1.12 + (hScale - 1.0) * 0.45) * legSwing;
-      lerpJoint(lHip, THREE.MathUtils.lerp(-0.95 * stepUp, -0.68, settle), 0.12 * settle, -0.34 * settle);
-      lerpJoint(lKn, THREE.MathUtils.lerp(1.22 * stepUp, 0.78, settle), 0, 0);
-      lerpJoint(rHip, THREE.MathUtils.lerp(-0.15 - swingLift, -0.68, settle), -0.20 * legSwing, THREE.MathUtils.lerp(0.88 * legSwing * hScale, 0.34, settle));
-      lerpJoint(rKn, THREE.MathUtils.lerp(0.55 * legSwing, 0.78, settle), 0, 0);
+      const stirrupHip = isRightSide ? rHip : lHip;
+      const stirrupKnee = isRightSide ? rKn : lKn;
+      const outerHip = isRightSide ? lHip : rHip;
+      const outerKnee = isRightSide ? lKn : rKn;
+
+      lerpJoint(stirrupHip, THREE.MathUtils.lerp(-0.95 * stepUp, -0.68, settle), 0.12 * settle * sSign, -0.34 * settle * sSign);
+      lerpJoint(stirrupKnee, THREE.MathUtils.lerp(1.22 * stepUp, 0.78, settle), 0, 0);
+      lerpJoint(outerHip, THREE.MathUtils.lerp(-0.15 - swingLift, -0.68, settle), -0.20 * legSwing * sSign, THREE.MathUtils.lerp(0.88 * legSwing * hScale * sSign, 0.34 * sSign, settle));
+      lerpJoint(outerKnee, THREE.MathUtils.lerp(0.55 * legSwing, 0.78, settle), 0, 0);
 
       // Hands grip saddle pommel & cantle as you hoist up, then move to reins
       lerpJoint(lSh, THREE.MathUtils.lerp(-1.05 * stepUp, -0.52, settle), -0.18, 0.16 + flare * 0.5);
@@ -3347,7 +3452,7 @@ export class CharacterRig {
       lerpJoint(rEl, THREE.MathUtils.lerp(-0.62, -0.72, settle), 0, 0.12);
 
       // Eyes glance down at stirrup/saddle while mounting, then level forward onto trail!
-      lerpJoint(hd, 0.28 * (1 - settle) * stepUp, -0.22 * legSwing, 0.05 * legSwing);
+      lerpJoint(hd, 0.28 * (1 - settle) * stepUp, -0.22 * legSwing * sSign, 0.05 * legSwing * sSign);
       return;
     }
 

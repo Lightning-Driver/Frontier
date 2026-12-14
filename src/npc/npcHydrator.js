@@ -3010,7 +3010,35 @@ export class NpcHydrator {
       this._syncNpcWeaponVisuals(ent);
       ent.turnVel = clampedDt > 0.0001 ? shortestAngleDelta(prevYaw, ent.yaw) / clampedDt : 0;
 
-      // 5. 3-Tier Distance Animation LOD (60 Hz near, ~18 Hz mid, ~8 Hz far -> rock-solid 60 FPS!)
+      // 5. 3-Tier Distance Animation, Shadow & Detail LOD (60 Hz near, ~18 Hz mid, ~8 Hz far)
+      const wantShadow = distToPlayer < 34;
+      if (ent._shadowLodEnabled !== wantShadow) {
+        ent._shadowLodEnabled = wantShadow;
+        const applyShadowLod = (grp) => {
+          if (!grp) return;
+          grp.traverse((obj) => {
+            if (!obj.isMesh) return;
+            if (obj.userData._origCastShadow === undefined) {
+              obj.userData._origCastShadow = Boolean(obj.castShadow);
+            }
+            obj.castShadow = wantShadow && obj.userData._origCastShadow;
+          });
+        };
+        applyShadowLod(ent.rig?.group);
+        applyShadowLod(ent.horseRig?.group);
+      }
+      const wantFaceDetails = distToPlayer < 28;
+      if (ent._faceLodEnabled !== wantFaceDetails && ent.rig?.parts) {
+        ent._faceLodEnabled = wantFaceDetails;
+        const p = ent.rig.parts;
+        if (p.eyesGroup) p.eyesGroup.visible = wantFaceDetails;
+        if (p.noseGroup) p.noseGroup.visible = wantFaceDetails;
+        if (p.mouthGroup) p.mouthGroup.visible = wantFaceDetails;
+        if (p.browsGroup) p.browsGroup.visible = wantFaceDetails;
+        if (p.earsGroup) p.earsGroup.visible = wantFaceDetails;
+        if (p.eyewearGroup) p.eyewearGroup.visible = wantFaceDetails;
+      }
+
       const lodInterval = distToPlayer < 34 ? 0 : (distToPlayer < 72 ? 0.055 : 0.125);
       ent.animAccum += clampedDt;
       const runAnim = ent.animAccum >= lodInterval;

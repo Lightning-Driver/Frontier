@@ -1502,9 +1502,13 @@ export function createSurvivalUI({
         badgeFire.style.display = survivalState.nearCampfire ? 'inline-flex' : 'none';
       }
       if (badgeWet) {
-        const showWet = survivalState.wetness >= 24;
+        const wz = survivalState.wetnessZones || { feet: survivalState.wetness, legs: survivalState.wetness, torso: survivalState.wetness };
+        const maxZone = Math.max(wz.feet, wz.legs, wz.torso);
+        const showWet = maxZone >= 20;
         badgeWet.style.display = showWet ? 'inline-flex' : 'none';
-        if (showWet) badgeWet.textContent = survivalState.wetness >= 68 ? '💧 Soaked' : '💧 Damp';
+        if (showWet) {
+          badgeWet.textContent = wz.torso >= 28 ? '💧 Soaked' : (wz.legs >= 24 ? '💧 Wet Legs' : '💧 Wet Boots');
+        }
       }
       if (badgeFrost) {
         const maxF = survivalState.getMaxFrostbite ? survivalState.getMaxFrostbite() : 0;

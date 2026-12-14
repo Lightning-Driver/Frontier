@@ -18,6 +18,16 @@ function addScaledBox(parent, w, h, d, mat, x, y, z, { cast = true, receive = tr
 // =============================================================================
 // 1. COBBLESTONE ROADS, PLAZAS & STONE SIDEWALKS
 // =============================================================================
+function scaleBoxUVs(geo, sx, sy) {
+  const uv = geo.attributes.uv;
+  if (!uv) return geo;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, uv.getX(i) * sx, uv.getY(i) * sy);
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
 export function addCobblestoneRoad(parent, mats, walkableSurfaces, {
   x = 0,
   y = 0,
@@ -32,20 +42,17 @@ export function addCobblestoneRoad(parent, mats, walkableSurfaces, {
   g.rotation.y = rotY;
   parent.add(g);
 
-  // Clone texture wrapper only for UV repeat proportionality (shares underlying Canvas image!)
-  const tex = mats.cobblestoneTex.clone();
-  tex.needsUpdate = true;
-  tex.repeat.set(Math.max(1, width / 3.2), Math.max(1, length / 3.2));
-  const roadMat = new THREE.MeshStandardMaterial({
-    map: tex,
-    roughness: 0.92,
-    metalness: 0.04,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1
-  });
+  // Scale geometry UVs instead of cloning materials so mergeStaticGroupByMaterial collapses all roads into 1 draw call
+  const baseRepX = mats.cobblestoneTex?.repeat?.x || 1;
+  const baseRepY = mats.cobblestoneTex?.repeat?.y || 1;
+  const roadGeo = scaleBoxUVs(
+    new THREE.BoxGeometry(width, 0.08, length),
+    Math.max(1, width / 3.2) / baseRepX,
+    Math.max(1, length / 3.2) / baseRepY
+  );
+  const roadMat = mats.cobblestoneRoad || mats.cobblestone;
 
-  const roadMesh = new THREE.Mesh(new THREE.BoxGeometry(width, 0.08, length), roadMat);
+  const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.position.y = 0.03;
   roadMesh.receiveShadow = true;
   roadMesh.castShadow = false;
@@ -74,12 +81,15 @@ export function addStoneSidewalk(parent, mats, walkableSurfaces, {
   g.rotation.y = rotY;
   parent.add(g);
 
-  const tex = mats.sidewalkTex.clone();
-  tex.needsUpdate = true;
-  tex.repeat.set(Math.max(1, width / 2.6), Math.max(1, length / 2.6));
-  const walkMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.88, metalness: 0.04 });
+  const baseRepX = mats.sidewalkTex?.repeat?.x || 1;
+  const baseRepY = mats.sidewalkTex?.repeat?.y || 1;
+  const slabGeo = scaleBoxUVs(
+    new THREE.BoxGeometry(width, height, length),
+    Math.max(1, width / 2.6) / baseRepX,
+    Math.max(1, length / 2.6) / baseRepY
+  );
 
-  const slab = new THREE.Mesh(new THREE.BoxGeometry(width, height, length), walkMat);
+  const slab = new THREE.Mesh(slabGeo, mats.sidewalk);
   slab.position.y = height / 2;
   slab.receiveShadow = true;
   slab.castShadow = true;
@@ -482,15 +492,18 @@ export function addGasLampPost(parent, mats, lighting, colliders, x, y, z, {
   addScaledBox(g, 0.78, 0.06, 0.06, mats.iron, 0, 3.65, 0);
 
   // Glowing gas lamp globe (shares emissive glass registry, pooled virtual light!)
-  const globeMat = new THREE.MeshStandardMaterial({
-    color: 0xffe4ad,
-    emissive: new THREE.Color(0xffa43c),
-    emissiveIntensity: 1.8,
-    roughness: 0.22
-  });
-  if (lighting && lighting.registerEmissiveGlass) {
-    lighting.registerEmissiveGlass(globeMat, { maxEmissive: 2.3, alwaysOn: false });
-  }
+  const globeMat = mats.gasLampGlobe || (() => {
+    const m = new THREE.MeshStandardMaterial({
+      color: 0xffe4ad,
+      emissive: new THREE.Color(0xffa43c),
+      emissiveIntensity: 1.8,
+      roughness: 0.22
+    });
+    if (lighting && lighting.registerEmissiveGlass) {
+      lighting.registerEmissiveGlass(m, { maxEmissive: 2.3, alwaysOn: false });
+    }
+    return m;
+  })();
   const globe = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.13, 0.42, 6), globeMat);
   globe.position.y = 4.18;
   g.add(globe);
@@ -797,12 +810,15 @@ export function addStoneArchBridge(parent, mats, lighting, colliders, walkableSu
   g.position.set(x, y, z);
   parent.add(g);
 
-  // Cobblestone road deck spanning cleanly over the river
-  const deckTex = mats.cobblestoneTex.clone();
-  deckTex.needsUpdate = true;
-  deckTex.repeat.set(span / 3.0, width / 3.0);
-  const deckMat = new THREE.MeshStandardMaterial({ map: deckTex, roughness: 0.9 });
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(span, 0.36, width), deckMat);
+  // Cobblestone road deck spanning cleanly over the river (shares mats.cobblestone via UV scaling)
+  const baseRepX = mats.cobblestoneTex?.repeat?.x || 1;
+  const baseRepY = mats.cobblestoneTex?.repeat?.y || 1;
+  const deckGeo = scaleBoxUVs(
+    new THREE.BoxGeometry(span, 0.36, width),
+    (span / 3.0) / baseRepX,
+    (width / 3.0) / baseRepY
+  );
+  const deck = new THREE.Mesh(deckGeo, mats.cobblestone);
   deck.receiveShadow = deck.castShadow = true;
   g.add(deck);
   addWalkableFloor(walkableSurfaces, g, 0, 0, span + 0.4, width, 0.18, { isBridge: true });
@@ -816,7 +832,12 @@ export function addStoneArchBridge(parent, mats, lighting, colliders, walkableSu
   for (const side of [-1, 1]) {
     const rx = side * (span / 2 + rampLen * 0.5);
     const ry = 0.18 - rampRise * 0.5 - 0.16;
-    const rampMesh = new THREE.Mesh(new THREE.BoxGeometry(rampHyp, 0.32, width), deckMat);
+    const rampGeo = scaleBoxUVs(
+      new THREE.BoxGeometry(rampHyp, 0.32, width),
+      (rampHyp / 3.0) / baseRepX,
+      (width / 3.0) / baseRepY
+    );
+    const rampMesh = new THREE.Mesh(rampGeo, mats.cobblestone);
     rampMesh.position.set(rx, ry, 0);
     rampMesh.rotation.z = side * -rampAngle;
     rampMesh.receiveShadow = rampMesh.castShadow = true;

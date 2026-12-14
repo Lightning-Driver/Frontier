@@ -445,6 +445,42 @@ export function createVillageMaterialLibrary(lighting = null) {
     metalness: 0.34
   });
 
+  const lanternGlass = new THREE.MeshStandardMaterial({
+    color: 0xffdf9e,
+    emissive: new THREE.Color(0xff9b38),
+    emissiveIntensity: 1.5,
+    roughness: 0.25
+  });
+  const lanternGlassAlwaysOn = new THREE.MeshStandardMaterial({
+    color: 0xffdf9e,
+    emissive: new THREE.Color(0xff9b38),
+    emissiveIntensity: 1.5,
+    roughness: 0.25
+  });
+  const gasLampGlobe = new THREE.MeshStandardMaterial({
+    color: 0xffe4ad,
+    emissive: new THREE.Color(0xffa43c),
+    emissiveIntensity: 1.8,
+    roughness: 0.22
+  });
+  const dirtFloor = new THREE.MeshStandardMaterial({
+    color: 0x7c6244,
+    roughness: 0.98,
+    shadowSide: THREE.DoubleSide
+  });
+  const stoveEmber = new THREE.MeshStandardMaterial({
+    color: 0xff5a1f,
+    emissive: new THREE.Color(0xff4e14),
+    emissiveIntensity: 2.2,
+    roughness: 0.4
+  });
+  const campfireFlame = new THREE.MeshStandardMaterial({
+    color: 0xffa834,
+    emissive: new THREE.Color(0xff5a14),
+    emissiveIntensity: 2.6,
+    roughness: 0.3
+  });
+
   if (lighting && lighting.registerEmissiveGlass) {
     // Early evening windows go dark 21:00 - 22:00 and wake gradually 05:05 - 05:55
     lighting.registerEmissiveGlass(windowLitEarly, {
@@ -460,6 +496,9 @@ export function createVillageMaterialLibrary(lighting = null) {
     });
     // Rare watchmen/tavern windows stay softly lit all night until daylight
     lighting.registerEmissiveGlass(windowLitAllNight, { maxEmissive: 0.36, alwaysOn: false });
+    lighting.registerEmissiveGlass(lanternGlass, { maxEmissive: 2.2, alwaysOn: false });
+    lighting.registerEmissiveGlass(lanternGlassAlwaysOn, { maxEmissive: 2.2, alwaysOn: true });
+    lighting.registerEmissiveGlass(gasLampGlobe, { maxEmissive: 2.3, alwaysOn: false });
   }
 
   return {
@@ -487,6 +526,14 @@ export function createVillageMaterialLibrary(lighting = null) {
     cobblestoneTex: cobbleTex,
     sidewalkTex: sidewalkTex,
     cobblestone: new THREE.MeshStandardMaterial({ map: cobbleTex, roughness: 0.92, metalness: 0.04 }),
+    cobblestoneRoad: new THREE.MeshStandardMaterial({
+      map: cobbleTex,
+      roughness: 0.92,
+      metalness: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1
+    }),
     sidewalk: new THREE.MeshStandardMaterial({ map: sidewalkTex, roughness: 0.88, metalness: 0.04 }),
     iron: new THREE.MeshStandardMaterial({ color: 0x2d2e30, roughness: 0.55, metalness: 0.72 }),
     railSteel: new THREE.MeshStandardMaterial({ color: 0x565a5e, roughness: 0.42, metalness: 0.82 }),
@@ -515,6 +562,12 @@ export function createVillageMaterialLibrary(lighting = null) {
     windowLitMid,
     windowLitLate,
     windowLitAllNight,
-    windowDark
+    windowDark,
+    lanternGlass,
+    lanternGlassAlwaysOn,
+    gasLampGlobe,
+    dirtFloor,
+    stoveEmber,
+    campfireFlame
   };
 }

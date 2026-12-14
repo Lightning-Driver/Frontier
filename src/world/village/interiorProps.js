@@ -323,7 +323,7 @@ export function addPotbellyStove(parent, mats, lighting, x, y, z, { colliders = 
   pipe.position.y = 1.15 + pipeHeight / 2;
   g.add(pipe);
 
-  const emberMat = new THREE.MeshStandardMaterial({
+  const emberMat = mats.stoveEmber || new THREE.MeshStandardMaterial({
     color: 0xff5a1f,
     emissive: new THREE.Color(0xff4e14),
     emissiveIntensity: 2.2,
@@ -548,7 +548,7 @@ export function addCampfire(parent, mats, lighting, x, y, z) {
   addBox(g, 0.14, 0.14, 1.1, mats.woodDark, 0, 0.14, 0, { rotY: 0.4 });
   addBox(g, 0.14, 0.14, 1.1, mats.woodDark, 0, 0.18, 0, { rotY: -0.6 });
 
-  const flameMat = new THREE.MeshStandardMaterial({
+  const flameMat = mats.campfireFlame || new THREE.MeshStandardMaterial({
     color: 0xffa834,
     emissive: new THREE.Color(0xff5a14),
     emissiveIntensity: 2.6,

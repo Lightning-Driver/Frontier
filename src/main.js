@@ -26,6 +26,7 @@ import { createAudioManager } from './audio/audioManager.js';
 import { createSurvivalState } from './survival/survivalState.js';
 import { applyRunCache, clearRunCache, loadRunCache, loadUserSettings, saveRunCache, saveUserSettings } from './survival/saveCache.js';
 import { createCampfireSystem } from './survival/campfireSystem.js';
+import { createWetnessFX } from './survival/wetnessFX.js';
 import { createGoldPanningSystem } from './survival/goldPanning.js';
 import { createCombatSystem } from './combat/combatSystem.js';
 import { createCombatUI } from './combat/combatUI.js';
@@ -38,12 +39,12 @@ import { HerdHydrator } from './herds/herdHydrator.js';
 
 const container = document.getElementById('app');
 
-// Renderer setup with stylized filmic tone mapping & soft shadows (cap pixelRatio at 1.5 for smooth 60 FPS on HiDPI)
+// Renderer setup with stylized filmic tone mapping & soft shadows (cap pixelRatio at 1.25 for smooth 60 FPS on HiDPI)
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 container.appendChild(renderer.domElement);
@@ -162,6 +163,7 @@ const campfireSystem = createCampfireSystem({
   animatedFlames,
   onToast: (msg, tone) => survivalState.pushToast(msg, tone)
 });
+const wetnessFX = createWetnessFX(scene);
 const goldPanning = createGoldPanningSystem({ scene, sharedMats, survivalState });
 
 const hud = createHUD(lighting, controller, renderer, terrainStreamer, npcSim, npcHydrator);
@@ -170,9 +172,10 @@ const savedRun = loadRunCache();
 const userSettings = loadUserSettings();
 let onboardingStarted = Boolean(savedRun?.onboardingDone);
 let cacheSaveAccum = 0;
+let suppressRunSave = false;
 
 function persistRunNow() {
-  if (survivalState.isDead || controller.isInCreator()) return false;
+  if (suppressRunSave || survivalState.isDead || controller.isInCreator()) return false;
   return saveRunCache({
     characterRig,
     horseRig,
@@ -732,7 +735,7 @@ function applyQualityPreset(preset) {
     renderer.shadowMap.enabled = true;
     camera.far = 1080;
   } else {
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
     renderer.shadowMap.enabled = true;
     camera.far = 1450;
   }
@@ -827,6 +830,11 @@ hud.bindPauseSettings({
     return ok;
   },
   onNewRun: () => {
+    suppressRunSave = true;
+    if (_debouncedSaveTimer) {
+      clearTimeout(_debouncedSaveTimer);
+      _debouncedSaveTimer = null;
+    }
     clearRunCache();
     window.location.reload();
   }
@@ -943,6 +951,8 @@ function animate() {
   stableSystem.updateExtraHorses(dt, controller.position, controller.horsePosition, controller.horseYaw);
   goldPanning.update(dt, controller.position, simDaysDelta);
   campfireSystem.update(dt);
+  characterRig.setWetnessVisuals(survivalState.wetnessZones);
+  wetnessFX.update(dt, { controller, survivalState, characterRig });
   const pYaw = controller.activeWagon ? controller.activeWagon.yaw : (controller.isMounted ? controller.horseYaw : controller.bodyYaw);
   const pSpeed = controller.activeWagon ? Math.abs(controller.activeWagon.speed) : (controller.isMounted ? Math.abs(controller._horseSpeed) : controller._lastHorizontalSpeed);
   wildlife.update(dt, controller.position, pSpeed);

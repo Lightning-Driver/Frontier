@@ -57,6 +57,13 @@ export class PlayerController {
     this.interactables = interactables;
     this._dynamicBuffer = [];
 
+    // 2D spatial hash grids for O(1) static collider & walkable-surface queries (incrementally synced as towns stream in)
+    this._gridCellSize = 16;
+    this._colliderGrid = new Map();
+    this._surfaceGrid = new Map();
+    this._indexedColliderCount = 0;
+    this._indexedSurfaceCount = 0;
+
     // Character physical metrics (dynamically synced from characterRig height!)
     this.eyeHeight = characterRig ? characterRig.getEyeHeight() : 1.66;
     this.characterHeight = characterRig ? characterRig.getHeight() : 1.78;
@@ -455,7 +462,7 @@ export class PlayerController {
     this.gameplayViewMode = mode;
   }
 
-  enterGameplay(targetMode = this.gameplayViewMode, { faceWestAtSpawn = true } = {}) {
+  enterGameplay(targetMode = this.gameplayViewMode, { faceWestAtSpawn = true, instant = false } = {}) {
     const mode = targetMode === 'first_person' ? 'first_person' : 'third_person';
     this.gameplayViewMode = mode;
     this.gameplayEngaged = true;
@@ -468,6 +475,17 @@ export class PlayerController {
         this.yaw = sp.yaw;
         this.pitch = -0.04;
       }
+    }
+
+    if (instant) {
+      this.cameraMode = mode;
+      this._transition = null;
+      this.camera.clearViewOffset();
+      this._syncRigTransforms();
+      this.characterRig?.setFirstPersonHidden(mode === 'first_person');
+      this._syncCamera(1.0);
+      this.onCameraModeChange?.(mode, { transitioning: false });
+      return;
     }
 
     const fromPos = this.camera.position.clone();
@@ -810,6 +828,7 @@ export class PlayerController {
       cancellable,
       gazeFollow,
       horseHeightScale,
+      mountSide: arguments[1]?.mountSide || 'left',
       onComplete,
       onCancel
     };
@@ -873,13 +892,38 @@ export class PlayerController {
 
     const feetY = this.position.y - this.eyeHeight;
     const hScale = this.horseRig.getWithersHeight() / 1.56;
-    const dur = THREE.MathUtils.clamp(0.70 + (hScale - 1.0) * 0.25, 0.62, 0.88);
+    const dur = THREE.MathUtils.clamp(0.82 + (hScale - 1.0) * 0.25, 0.74, 1.0);
+
+    // Determine which side of the horse is closer (left = -cos/+sin, right = +cos/-sin) and unobstructed!
+    const lx = this.horsePosition.x - Math.cos(this.horseYaw) * 0.92;
+    const lz = this.horsePosition.z + Math.sin(this.horseYaw) * 0.92;
+    const rx = this.horsePosition.x + Math.cos(this.horseYaw) * 0.92;
+    const rz = this.horsePosition.z - Math.sin(this.horseYaw) * 0.92;
+    const distL = Math.hypot(this.position.x - lx, this.position.z - lz);
+    const distR = Math.hypot(this.position.x - rx, this.position.z - rz);
+    let mountSide = distL <= distR ? 'left' : 'right';
+    const eyeRefY = this.horsePosition.y + this.eyeHeight;
+    if (mountSide === 'left' && this._collidesHorizontal(lx, eyeRefY, lz, this.playerRadius)) {
+      mountSide = 'right';
+    } else if (mountSide === 'right' && this._collidesHorizontal(rx, eyeRefY, rz, this.playerRadius)) {
+      mountSide = 'left';
+    }
+
+    const stirrupX = mountSide === 'left' ? lx : rx;
+    const stirrupZ = mountSide === 'left' ? lz : rz;
+    const stirrupY = this._getSupportHeight(stirrupX, stirrupZ, this.horsePosition.y + 0.5);
+
     this._mountAnim = {
       kind: 'mount',
+      mountSide,
       fromX: this.position.x,
       fromY: feetY,
       fromZ: this.position.z,
       fromYaw: this.bodyYaw,
+      fromCamYaw: this.yaw,
+      stirrupX,
+      stirrupY,
+      stirrupZ,
       horseHeightScale: hScale
     };
 
@@ -891,6 +935,7 @@ export class PlayerController {
       cancellable: false,
       gazeFollow: 0.92,
       horseHeightScale: hScale,
+      mountSide,
       onComplete: () => {
         this._mountAnim = null;
         this.isMounted = true;
@@ -913,10 +958,12 @@ export class PlayerController {
 
     let outX = leftX;
     let outZ = leftZ;
+    let mountSide = 'left';
     const baseEyeY = this.horsePosition.y + this.eyeHeight;
     if (this._collidesHorizontal(leftX, baseEyeY, leftZ, this.playerRadius)) {
       outX = rightX;
       outZ = rightZ;
+      mountSide = 'right';
     }
     const groundY = this._getSupportHeight(outX, outZ, this.horsePosition.y + 0.5);
 
@@ -936,13 +983,18 @@ export class PlayerController {
     this._horseSpeed = 0;
     this.gaitCruiseIndex = 0;
     const hScale = this.horseRig.getWithersHeight() / 1.56;
-    const dur = THREE.MathUtils.clamp(0.56 + (hScale - 1.0) * 0.18, 0.50, 0.72);
+    const dur = THREE.MathUtils.clamp(0.58 + (hScale - 1.0) * 0.18, 0.52, 0.74);
     this._mountAnim = {
       kind: 'dismount',
+      mountSide,
       toX: outX,
       toY: groundY,
       toZ: outZ,
       fromYaw: this.horseYaw,
+      fromCamYaw: this.yaw,
+      stirrupX: outX,
+      stirrupY: groundY,
+      stirrupZ: outZ,
       horseHeightScale: hScale
     };
 
@@ -954,6 +1006,7 @@ export class PlayerController {
       cancellable: false,
       gazeFollow: 0.90,
       horseHeightScale: hScale,
+      mountSide,
       onComplete: () => {
         this._mountAnim = null;
         this.isMounted = false;
@@ -1007,33 +1060,58 @@ export class PlayerController {
 
     // 1. Inside a Wagon (Driver's Seat or Passenger Bed/Cabin)
     if (this._mountAnim && this.horseRig && this.activeAction) {
-      // Smoothly interpolate character rig root between exact ground pos and live horseRig saddle anchor!
+      // Two-stage side-aware mount/dismount:
+      // Stage A (0..0.28): step cleanly to the horse's nearest stirrup & face the saddle!
+      // Stage B (0.28..1.0): hoist up & swing leg over the saddle into horseYaw (reverse on dismount).
       const ma = this._mountAnim;
       const p = THREE.MathUtils.clamp(this.activeAction.elapsed / Math.max(0.01, this.activeAction.duration), 0, 1);
-      const u = ma.kind === 'mount' ? p : (1 - p);
-      const smooth = u * u * (3 - 2 * u);
       const seatPos = this.horseRig.getRiderAnchorWorldPosition(this._tmpVecD);
       const saddleOffsetZ = 0.05;
       const saddleX = this.horsePosition.x + Math.sin(this.horseYaw) * saddleOffsetZ;
       const saddleZ = this.horsePosition.z + Math.cos(this.horseYaw) * saddleOffsetZ;
       const saddleRootY = seatPos.y - this.characterRig._pelvisBaseY * 0.20;
-
-      const gX = ma.kind === 'mount' ? ma.fromX : ma.toX;
-      const gY = ma.kind === 'mount' ? ma.fromY : ma.toY;
-      const gZ = ma.kind === 'mount' ? ma.fromZ : ma.toZ;
-      const arcLift = Math.sin(smooth * Math.PI) * 0.18 * (ma.horseHeightScale || 1.0);
-
-      const curX = THREE.MathUtils.lerp(gX, saddleX, smooth);
-      const curY = THREE.MathUtils.lerp(gY, saddleRootY, smooth) + arcLift;
-      const curZ = THREE.MathUtils.lerp(gZ, saddleZ, smooth);
-      this.characterRig.group.position.set(curX, curY, curZ);
-
-      const yawDelta = shortestAngleDelta(ma.fromYaw, this.horseYaw);
-      this.characterRig.group.rotation.y = ma.fromYaw + yawDelta * smooth;
-      this.bodyYaw = this.characterRig.group.rotation.y;
-
       const seatedEyeY = this.horsePosition.y + this.horseRig.getWithersHeight() * 0.94 + this.characterHeight * 0.44;
-      this.position.set(curX, THREE.MathUtils.lerp(gY + this.eyeHeight, seatedEyeY, smooth), curZ);
+      const sideSign = ma.mountSide === 'right' ? -1 : 1;
+      const stirrupFaceYaw = this.horseYaw + sideSign * Math.PI * 0.5;
+
+      let curX, curY, curZ, curYaw, curEyeY;
+      if (ma.kind === 'mount') {
+        if (p < 0.28) {
+          const t1 = p / 0.28;
+          const s1 = t1 * t1 * (3 - 2 * t1);
+          curX = THREE.MathUtils.lerp(ma.fromX, ma.stirrupX, s1);
+          curY = THREE.MathUtils.lerp(ma.fromY, ma.stirrupY, s1);
+          curZ = THREE.MathUtils.lerp(ma.fromZ, ma.stirrupZ, s1);
+          curYaw = ma.fromYaw + shortestAngleDelta(ma.fromYaw, stirrupFaceYaw) * s1;
+          curEyeY = curY + this.eyeHeight;
+        } else {
+          const t2 = (p - 0.28) / 0.72;
+          const s2 = t2 * t2 * (3 - 2 * t2);
+          const arcLift = Math.sin(s2 * Math.PI) * 0.18 * (ma.horseHeightScale || 1.0);
+          curX = THREE.MathUtils.lerp(ma.stirrupX, saddleX, s2);
+          curY = THREE.MathUtils.lerp(ma.stirrupY, saddleRootY, s2) + arcLift;
+          curZ = THREE.MathUtils.lerp(ma.stirrupZ, saddleZ, s2);
+          curYaw = stirrupFaceYaw + shortestAngleDelta(stirrupFaceYaw, this.horseYaw) * s2;
+          curEyeY = THREE.MathUtils.lerp(ma.stirrupY + this.eyeHeight, seatedEyeY, s2);
+        }
+        // Smoothly align camera yaw toward horse forward so 1st-person has zero snap on completion!
+        const camGoal = this.horseYaw + Math.PI;
+        this.yaw = ma.fromCamYaw + shortestAngleDelta(ma.fromCamYaw, camGoal) * (p * p * (3 - 2 * p));
+      } else {
+        // Dismount: swing smoothly down from saddle to the chosen side ground point
+        const s = p * p * (3 - 2 * p);
+        const arcLift = Math.sin(s * Math.PI) * 0.16 * (ma.horseHeightScale || 1.0);
+        curX = THREE.MathUtils.lerp(saddleX, ma.toX, s);
+        curY = THREE.MathUtils.lerp(saddleRootY, ma.toY, s) + arcLift;
+        curZ = THREE.MathUtils.lerp(saddleZ, ma.toZ, s);
+        curYaw = this.horseYaw + shortestAngleDelta(this.horseYaw, stirrupFaceYaw) * Math.sin(s * Math.PI * 0.65);
+        curEyeY = THREE.MathUtils.lerp(seatedEyeY, ma.toY + this.eyeHeight, s);
+      }
+
+      this.characterRig.group.position.set(curX, curY, curZ);
+      this.characterRig.group.rotation.y = curYaw;
+      this.bodyYaw = curYaw;
+      this.position.set(curX, curEyeY, curZ);
     } else if (this.activeWagon) {
       const w = this.activeWagon;
       const hitched = w.getHitchedCount();
@@ -1400,33 +1478,58 @@ export class PlayerController {
         }
       } else if (e.code === 'KeyB' && !this.devMode && !e.repeat) {
         if (this._mountAnim && this.horseRig && this.activeAction) {
-      // Smoothly interpolate character rig root between exact ground pos and live horseRig saddle anchor!
+      // Two-stage side-aware mount/dismount:
+      // Stage A (0..0.28): step cleanly to the horse's nearest stirrup & face the saddle!
+      // Stage B (0.28..1.0): hoist up & swing leg over the saddle into horseYaw (reverse on dismount).
       const ma = this._mountAnim;
       const p = THREE.MathUtils.clamp(this.activeAction.elapsed / Math.max(0.01, this.activeAction.duration), 0, 1);
-      const u = ma.kind === 'mount' ? p : (1 - p);
-      const smooth = u * u * (3 - 2 * u);
       const seatPos = this.horseRig.getRiderAnchorWorldPosition(this._tmpVecD);
       const saddleOffsetZ = 0.05;
       const saddleX = this.horsePosition.x + Math.sin(this.horseYaw) * saddleOffsetZ;
       const saddleZ = this.horsePosition.z + Math.cos(this.horseYaw) * saddleOffsetZ;
       const saddleRootY = seatPos.y - this.characterRig._pelvisBaseY * 0.20;
-
-      const gX = ma.kind === 'mount' ? ma.fromX : ma.toX;
-      const gY = ma.kind === 'mount' ? ma.fromY : ma.toY;
-      const gZ = ma.kind === 'mount' ? ma.fromZ : ma.toZ;
-      const arcLift = Math.sin(smooth * Math.PI) * 0.18 * (ma.horseHeightScale || 1.0);
-
-      const curX = THREE.MathUtils.lerp(gX, saddleX, smooth);
-      const curY = THREE.MathUtils.lerp(gY, saddleRootY, smooth) + arcLift;
-      const curZ = THREE.MathUtils.lerp(gZ, saddleZ, smooth);
-      this.characterRig.group.position.set(curX, curY, curZ);
-
-      const yawDelta = shortestAngleDelta(ma.fromYaw, this.horseYaw);
-      this.characterRig.group.rotation.y = ma.fromYaw + yawDelta * smooth;
-      this.bodyYaw = this.characterRig.group.rotation.y;
-
       const seatedEyeY = this.horsePosition.y + this.horseRig.getWithersHeight() * 0.94 + this.characterHeight * 0.44;
-      this.position.set(curX, THREE.MathUtils.lerp(gY + this.eyeHeight, seatedEyeY, smooth), curZ);
+      const sideSign = ma.mountSide === 'right' ? -1 : 1;
+      const stirrupFaceYaw = this.horseYaw + sideSign * Math.PI * 0.5;
+
+      let curX, curY, curZ, curYaw, curEyeY;
+      if (ma.kind === 'mount') {
+        if (p < 0.28) {
+          const t1 = p / 0.28;
+          const s1 = t1 * t1 * (3 - 2 * t1);
+          curX = THREE.MathUtils.lerp(ma.fromX, ma.stirrupX, s1);
+          curY = THREE.MathUtils.lerp(ma.fromY, ma.stirrupY, s1);
+          curZ = THREE.MathUtils.lerp(ma.fromZ, ma.stirrupZ, s1);
+          curYaw = ma.fromYaw + shortestAngleDelta(ma.fromYaw, stirrupFaceYaw) * s1;
+          curEyeY = curY + this.eyeHeight;
+        } else {
+          const t2 = (p - 0.28) / 0.72;
+          const s2 = t2 * t2 * (3 - 2 * t2);
+          const arcLift = Math.sin(s2 * Math.PI) * 0.18 * (ma.horseHeightScale || 1.0);
+          curX = THREE.MathUtils.lerp(ma.stirrupX, saddleX, s2);
+          curY = THREE.MathUtils.lerp(ma.stirrupY, saddleRootY, s2) + arcLift;
+          curZ = THREE.MathUtils.lerp(ma.stirrupZ, saddleZ, s2);
+          curYaw = stirrupFaceYaw + shortestAngleDelta(stirrupFaceYaw, this.horseYaw) * s2;
+          curEyeY = THREE.MathUtils.lerp(ma.stirrupY + this.eyeHeight, seatedEyeY, s2);
+        }
+        // Smoothly align camera yaw toward horse forward so 1st-person has zero snap on completion!
+        const camGoal = this.horseYaw + Math.PI;
+        this.yaw = ma.fromCamYaw + shortestAngleDelta(ma.fromCamYaw, camGoal) * (p * p * (3 - 2 * p));
+      } else {
+        // Dismount: swing smoothly down from saddle to the chosen side ground point
+        const s = p * p * (3 - 2 * p);
+        const arcLift = Math.sin(s * Math.PI) * 0.16 * (ma.horseHeightScale || 1.0);
+        curX = THREE.MathUtils.lerp(saddleX, ma.toX, s);
+        curY = THREE.MathUtils.lerp(saddleRootY, ma.toY, s) + arcLift;
+        curZ = THREE.MathUtils.lerp(saddleZ, ma.toZ, s);
+        curYaw = this.horseYaw + shortestAngleDelta(this.horseYaw, stirrupFaceYaw) * Math.sin(s * Math.PI * 0.65);
+        curEyeY = THREE.MathUtils.lerp(seatedEyeY, ma.toY + this.eyeHeight, s);
+      }
+
+      this.characterRig.group.position.set(curX, curY, curZ);
+      this.characterRig.group.rotation.y = curYaw;
+      this.bodyYaw = curYaw;
+      this.position.set(curX, curEyeY, curZ);
     } else if (this.activeWagon) {
           this.switchWagonSeat(this.wagonSeat === 'driver' ? 'passenger' : 'driver');
         } else if (!this.isMounted && !this.isLeadingHorse) {
@@ -1637,33 +1740,58 @@ export class PlayerController {
 
     if (this.cameraMode === 'transition' && this._transition) {
       if (this._mountAnim && this.horseRig && this.activeAction) {
-      // Smoothly interpolate character rig root between exact ground pos and live horseRig saddle anchor!
+      // Two-stage side-aware mount/dismount:
+      // Stage A (0..0.28): step cleanly to the horse's nearest stirrup & face the saddle!
+      // Stage B (0.28..1.0): hoist up & swing leg over the saddle into horseYaw (reverse on dismount).
       const ma = this._mountAnim;
       const p = THREE.MathUtils.clamp(this.activeAction.elapsed / Math.max(0.01, this.activeAction.duration), 0, 1);
-      const u = ma.kind === 'mount' ? p : (1 - p);
-      const smooth = u * u * (3 - 2 * u);
       const seatPos = this.horseRig.getRiderAnchorWorldPosition(this._tmpVecD);
       const saddleOffsetZ = 0.05;
       const saddleX = this.horsePosition.x + Math.sin(this.horseYaw) * saddleOffsetZ;
       const saddleZ = this.horsePosition.z + Math.cos(this.horseYaw) * saddleOffsetZ;
       const saddleRootY = seatPos.y - this.characterRig._pelvisBaseY * 0.20;
-
-      const gX = ma.kind === 'mount' ? ma.fromX : ma.toX;
-      const gY = ma.kind === 'mount' ? ma.fromY : ma.toY;
-      const gZ = ma.kind === 'mount' ? ma.fromZ : ma.toZ;
-      const arcLift = Math.sin(smooth * Math.PI) * 0.18 * (ma.horseHeightScale || 1.0);
-
-      const curX = THREE.MathUtils.lerp(gX, saddleX, smooth);
-      const curY = THREE.MathUtils.lerp(gY, saddleRootY, smooth) + arcLift;
-      const curZ = THREE.MathUtils.lerp(gZ, saddleZ, smooth);
-      this.characterRig.group.position.set(curX, curY, curZ);
-
-      const yawDelta = shortestAngleDelta(ma.fromYaw, this.horseYaw);
-      this.characterRig.group.rotation.y = ma.fromYaw + yawDelta * smooth;
-      this.bodyYaw = this.characterRig.group.rotation.y;
-
       const seatedEyeY = this.horsePosition.y + this.horseRig.getWithersHeight() * 0.94 + this.characterHeight * 0.44;
-      this.position.set(curX, THREE.MathUtils.lerp(gY + this.eyeHeight, seatedEyeY, smooth), curZ);
+      const sideSign = ma.mountSide === 'right' ? -1 : 1;
+      const stirrupFaceYaw = this.horseYaw + sideSign * Math.PI * 0.5;
+
+      let curX, curY, curZ, curYaw, curEyeY;
+      if (ma.kind === 'mount') {
+        if (p < 0.28) {
+          const t1 = p / 0.28;
+          const s1 = t1 * t1 * (3 - 2 * t1);
+          curX = THREE.MathUtils.lerp(ma.fromX, ma.stirrupX, s1);
+          curY = THREE.MathUtils.lerp(ma.fromY, ma.stirrupY, s1);
+          curZ = THREE.MathUtils.lerp(ma.fromZ, ma.stirrupZ, s1);
+          curYaw = ma.fromYaw + shortestAngleDelta(ma.fromYaw, stirrupFaceYaw) * s1;
+          curEyeY = curY + this.eyeHeight;
+        } else {
+          const t2 = (p - 0.28) / 0.72;
+          const s2 = t2 * t2 * (3 - 2 * t2);
+          const arcLift = Math.sin(s2 * Math.PI) * 0.18 * (ma.horseHeightScale || 1.0);
+          curX = THREE.MathUtils.lerp(ma.stirrupX, saddleX, s2);
+          curY = THREE.MathUtils.lerp(ma.stirrupY, saddleRootY, s2) + arcLift;
+          curZ = THREE.MathUtils.lerp(ma.stirrupZ, saddleZ, s2);
+          curYaw = stirrupFaceYaw + shortestAngleDelta(stirrupFaceYaw, this.horseYaw) * s2;
+          curEyeY = THREE.MathUtils.lerp(ma.stirrupY + this.eyeHeight, seatedEyeY, s2);
+        }
+        // Smoothly align camera yaw toward horse forward so 1st-person has zero snap on completion!
+        const camGoal = this.horseYaw + Math.PI;
+        this.yaw = ma.fromCamYaw + shortestAngleDelta(ma.fromCamYaw, camGoal) * (p * p * (3 - 2 * p));
+      } else {
+        // Dismount: swing smoothly down from saddle to the chosen side ground point
+        const s = p * p * (3 - 2 * p);
+        const arcLift = Math.sin(s * Math.PI) * 0.16 * (ma.horseHeightScale || 1.0);
+        curX = THREE.MathUtils.lerp(saddleX, ma.toX, s);
+        curY = THREE.MathUtils.lerp(saddleRootY, ma.toY, s) + arcLift;
+        curZ = THREE.MathUtils.lerp(saddleZ, ma.toZ, s);
+        curYaw = this.horseYaw + shortestAngleDelta(this.horseYaw, stirrupFaceYaw) * Math.sin(s * Math.PI * 0.65);
+        curEyeY = THREE.MathUtils.lerp(seatedEyeY, ma.toY + this.eyeHeight, s);
+      }
+
+      this.characterRig.group.position.set(curX, curY, curZ);
+      this.characterRig.group.rotation.y = curYaw;
+      this.bodyYaw = curYaw;
+      this.position.set(curX, curEyeY, curZ);
     } else if (this.activeWagon) {
         this._updateWagonDriving(clampedDt);
       } else if (this.isMounted) {
@@ -1734,7 +1862,8 @@ export class PlayerController {
           duration: act.duration,
           weight: 1.0,
           upperBodyOnly: act.upperBodyOnly,
-          horseHeightScale: act.horseHeightScale || 1.0
+          horseHeightScale: act.horseHeightScale || 1.0,
+          mountSide: act.mountSide || 'left'
         });
         if (act.elapsed >= act.duration) {
           this.activeAction = null;
@@ -2320,10 +2449,93 @@ export class PlayerController {
    * Returns the highest bridge deck / approach ramp Y at (x, z), or null if not over a bridge.
    * Used so NPCs, horses, and caravan wagons NEVER fall through bridges over deep riverbeds!
    */
+  _gridKey(cx, cz) {
+    return (cx + 32768) * 65536 + (cz + 32768);
+  }
+
+  _syncColliderGrid() {
+    const list = this.colliders;
+    const len = list.length;
+    if (len === this._indexedColliderCount) return;
+    if (len < this._indexedColliderCount) {
+      this._colliderGrid.clear();
+      this._indexedColliderCount = 0;
+    }
+    const inv = 1 / this._gridCellSize;
+    for (let i = this._indexedColliderCount; i < len; i++) {
+      const b = list[i];
+      const minCx = Math.floor(b.min.x * inv);
+      const maxCx = Math.floor(b.max.x * inv);
+      const minCz = Math.floor(b.min.z * inv);
+      const maxCz = Math.floor(b.max.z * inv);
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          const key = this._gridKey(cx, cz);
+          let bucket = this._colliderGrid.get(key);
+          if (!bucket) {
+            bucket = [];
+            this._colliderGrid.set(key, bucket);
+          }
+          bucket.push(b);
+        }
+      }
+    }
+    this._indexedColliderCount = len;
+  }
+
+  _syncSurfaceGrid() {
+    const list = this.walkableSurfaces;
+    const len = list.length;
+    if (len === this._indexedSurfaceCount) return;
+    if (len < this._indexedSurfaceCount) {
+      this._surfaceGrid.clear();
+      this._indexedSurfaceCount = 0;
+    }
+    const inv = 1 / this._gridCellSize;
+    for (let i = this._indexedSurfaceCount; i < len; i++) {
+      const s = list[i];
+      let minX, maxX, minZ, maxZ;
+      if (s.type === 'flat') {
+        minX = s.minX;
+        maxX = s.maxX;
+        minZ = s.minZ;
+        maxZ = s.maxZ;
+      } else if (s.type === 'ramp') {
+        const pad = (s.halfWidth || 2) + 0.6;
+        minX = Math.min(s.p0.x, s.p1.x) - pad;
+        maxX = Math.max(s.p0.x, s.p1.x) + pad;
+        minZ = Math.min(s.p0.z, s.p1.z) - pad;
+        maxZ = Math.max(s.p0.z, s.p1.z) + pad;
+      } else {
+        continue;
+      }
+      const minCx = Math.floor(minX * inv);
+      const maxCx = Math.floor(maxX * inv);
+      const minCz = Math.floor(minZ * inv);
+      const maxCz = Math.floor(maxZ * inv);
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          const key = this._gridKey(cx, cz);
+          let bucket = this._surfaceGrid.get(key);
+          if (!bucket) {
+            bucket = [];
+            this._surfaceGrid.set(key, bucket);
+          }
+          bucket.push(s);
+        }
+      }
+    }
+    this._indexedSurfaceCount = len;
+  }
+
   _getBridgeSurfaceHeight(x, z) {
+    this._syncSurfaceGrid();
+    const inv = 1 / this._gridCellSize;
+    const bucket = this._surfaceGrid.get(this._gridKey(Math.floor(x * inv), Math.floor(z * inv)));
+    if (!bucket) return null;
     let bestY = null;
-    for (let i = 0; i < this.walkableSurfaces.length; i++) {
-      const s = this.walkableSurfaces[i];
+    for (let i = 0; i < bucket.length; i++) {
+      const s = bucket[i];
       if (!s.isBridge) continue;
       if (s.type === 'flat') {
         if (x >= s.minX && x <= s.maxX && z >= s.minZ && z <= s.maxZ) {
@@ -2390,25 +2602,31 @@ export class PlayerController {
   _getSupportHeight(x, z, currentFeetY) {
     let bestY = getTerrainHeight(x, z);
     const maxStepY = currentFeetY + this.stepUpHeight;
+    const inv = 1 / this._gridCellSize;
 
-    for (const s of this.walkableSurfaces) {
-      if (s.type === 'flat') {
-        if (x >= s.minX && x <= s.maxX && z >= s.minZ && z <= s.maxZ) {
-          if (s.y <= maxStepY && s.y > bestY) {
-            bestY = s.y;
+    this._syncSurfaceGrid();
+    const surfBucket = this._surfaceGrid.get(this._gridKey(Math.floor(x * inv), Math.floor(z * inv)));
+    if (surfBucket) {
+      for (let i = 0; i < surfBucket.length; i++) {
+        const s = surfBucket[i];
+        if (s.type === 'flat') {
+          if (x >= s.minX && x <= s.maxX && z >= s.minZ && z <= s.maxZ) {
+            if (s.y <= maxStepY && s.y > bestY) {
+              bestY = s.y;
+            }
           }
-        }
-      } else if (s.type === 'ramp') {
-        const dx = x - s.p0.x;
-        const dz = z - s.p0.z;
-        const along = dx * s.dir.x + dz * s.dir.z;
-        if (along >= -0.25 && along <= s.length + 0.25) {
-          const across = Math.abs(dx * s.perp.x + dz * s.perp.z);
-          if (across <= s.halfWidth) {
-            const t = THREE.MathUtils.clamp(along / s.length, 0, 1);
-            const rampY = THREE.MathUtils.lerp(s.p0.y, s.p1.y, t);
-            if (rampY <= maxStepY && rampY > bestY) {
-              bestY = rampY;
+        } else if (s.type === 'ramp') {
+          const dx = x - s.p0.x;
+          const dz = z - s.p0.z;
+          const along = dx * s.dir.x + dz * s.dir.z;
+          if (along >= -0.25 && along <= s.length + 0.25) {
+            const across = Math.abs(dx * s.perp.x + dz * s.perp.z);
+            if (across <= s.halfWidth) {
+              const t = THREE.MathUtils.clamp(along / s.length, 0, 1);
+              const rampY = THREE.MathUtils.lerp(s.p0.y, s.p1.y, t);
+              if (rampY <= maxStepY && rampY > bestY) {
+                bestY = rampY;
+              }
             }
           }
         }
@@ -2426,7 +2644,17 @@ export class PlayerController {
         }
       }
     };
-    scanBoxes(this.colliders);
+    this._syncColliderGrid();
+    const minCx = Math.floor((x - r) * inv);
+    const maxCx = Math.floor((x + r) * inv);
+    const minCz = Math.floor((z - r) * inv);
+    const maxCz = Math.floor((z + r) * inv);
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const bucket = this._colliderGrid.get(this._gridKey(cx, cz));
+        if (bucket) scanBoxes(bucket);
+      }
+    }
     if (this.dynamicColliderFn) {
       scanBoxes(this.dynamicColliderFn(x, z, this._dynamicBuffer));
     }
@@ -2591,7 +2819,18 @@ export class PlayerController {
       return false;
     };
 
-    if (checkList(this.colliders)) return true;
+    this._syncColliderGrid();
+    const inv = 1 / this._gridCellSize;
+    const minCx = Math.floor((x - r) * inv);
+    const maxCx = Math.floor((x + r) * inv);
+    const minCz = Math.floor((z - r) * inv);
+    const maxCz = Math.floor((z + r) * inv);
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const bucket = this._colliderGrid.get(this._gridKey(cx, cz));
+        if (bucket && checkList(bucket)) return true;
+      }
+    }
     if (this.dynamicColliderFn && checkList(this.dynamicColliderFn(x, z, this._dynamicBuffer))) return true;
     if (this.wagonManager && this.wagonManager.collidesWithWagons(x, z, r, ignoreWagon)) return true;
     return false;
@@ -2621,6 +2860,22 @@ export class PlayerController {
       return false;
     };
 
+    this._syncColliderGrid();
+    const inv = 1 / this._gridCellSize;
+    const scanStaticGrid = (px, py, pz) => {
+      const minCx = Math.floor((px - pad) * inv);
+      const maxCx = Math.floor((px + pad) * inv);
+      const minCz = Math.floor((pz - pad) * inv);
+      const maxCz = Math.floor((pz + pad) * inv);
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          const bucket = this._colliderGrid.get(this._gridKey(cx, cz));
+          if (bucket && scanPoint(px, py, pz, bucket)) return true;
+        }
+      }
+      return false;
+    };
+
     const dynList = this.dynamicColliderFn ? this.dynamicColliderFn(pivot.x, pivot.z, this._dynamicBuffer) : null;
 
     for (let s = 1; s <= steps; s++) {
@@ -2630,7 +2885,7 @@ export class PlayerController {
       const pz = pivot.z + dir.z * dist;
 
       const groundY = getTerrainHeight(px, pz) + 0.24;
-      if (py < groundY || scanPoint(px, py, pz, this.colliders) || (dynList && scanPoint(px, py, pz, dynList))) {
+      if (py < groundY || scanStaticGrid(px, py, pz) || (dynList && scanPoint(px, py, pz, dynList))) {
         allowedDist = Math.max(0.62, ((s - 1) / steps) * maxDist);
         break;
       }
@@ -2648,33 +2903,58 @@ export class PlayerController {
   _syncPlayerRigTransform() {
     if (!this.characterRig) return;
     if (this._mountAnim && this.horseRig && this.activeAction) {
-      // Smoothly interpolate character rig root between exact ground pos and live horseRig saddle anchor!
+      // Two-stage side-aware mount/dismount:
+      // Stage A (0..0.28): step cleanly to the horse's nearest stirrup & face the saddle!
+      // Stage B (0.28..1.0): hoist up & swing leg over the saddle into horseYaw (reverse on dismount).
       const ma = this._mountAnim;
       const p = THREE.MathUtils.clamp(this.activeAction.elapsed / Math.max(0.01, this.activeAction.duration), 0, 1);
-      const u = ma.kind === 'mount' ? p : (1 - p);
-      const smooth = u * u * (3 - 2 * u);
       const seatPos = this.horseRig.getRiderAnchorWorldPosition(this._tmpVecD);
       const saddleOffsetZ = 0.05;
       const saddleX = this.horsePosition.x + Math.sin(this.horseYaw) * saddleOffsetZ;
       const saddleZ = this.horsePosition.z + Math.cos(this.horseYaw) * saddleOffsetZ;
       const saddleRootY = seatPos.y - this.characterRig._pelvisBaseY * 0.20;
-
-      const gX = ma.kind === 'mount' ? ma.fromX : ma.toX;
-      const gY = ma.kind === 'mount' ? ma.fromY : ma.toY;
-      const gZ = ma.kind === 'mount' ? ma.fromZ : ma.toZ;
-      const arcLift = Math.sin(smooth * Math.PI) * 0.18 * (ma.horseHeightScale || 1.0);
-
-      const curX = THREE.MathUtils.lerp(gX, saddleX, smooth);
-      const curY = THREE.MathUtils.lerp(gY, saddleRootY, smooth) + arcLift;
-      const curZ = THREE.MathUtils.lerp(gZ, saddleZ, smooth);
-      this.characterRig.group.position.set(curX, curY, curZ);
-
-      const yawDelta = shortestAngleDelta(ma.fromYaw, this.horseYaw);
-      this.characterRig.group.rotation.y = ma.fromYaw + yawDelta * smooth;
-      this.bodyYaw = this.characterRig.group.rotation.y;
-
       const seatedEyeY = this.horsePosition.y + this.horseRig.getWithersHeight() * 0.94 + this.characterHeight * 0.44;
-      this.position.set(curX, THREE.MathUtils.lerp(gY + this.eyeHeight, seatedEyeY, smooth), curZ);
+      const sideSign = ma.mountSide === 'right' ? -1 : 1;
+      const stirrupFaceYaw = this.horseYaw + sideSign * Math.PI * 0.5;
+
+      let curX, curY, curZ, curYaw, curEyeY;
+      if (ma.kind === 'mount') {
+        if (p < 0.28) {
+          const t1 = p / 0.28;
+          const s1 = t1 * t1 * (3 - 2 * t1);
+          curX = THREE.MathUtils.lerp(ma.fromX, ma.stirrupX, s1);
+          curY = THREE.MathUtils.lerp(ma.fromY, ma.stirrupY, s1);
+          curZ = THREE.MathUtils.lerp(ma.fromZ, ma.stirrupZ, s1);
+          curYaw = ma.fromYaw + shortestAngleDelta(ma.fromYaw, stirrupFaceYaw) * s1;
+          curEyeY = curY + this.eyeHeight;
+        } else {
+          const t2 = (p - 0.28) / 0.72;
+          const s2 = t2 * t2 * (3 - 2 * t2);
+          const arcLift = Math.sin(s2 * Math.PI) * 0.18 * (ma.horseHeightScale || 1.0);
+          curX = THREE.MathUtils.lerp(ma.stirrupX, saddleX, s2);
+          curY = THREE.MathUtils.lerp(ma.stirrupY, saddleRootY, s2) + arcLift;
+          curZ = THREE.MathUtils.lerp(ma.stirrupZ, saddleZ, s2);
+          curYaw = stirrupFaceYaw + shortestAngleDelta(stirrupFaceYaw, this.horseYaw) * s2;
+          curEyeY = THREE.MathUtils.lerp(ma.stirrupY + this.eyeHeight, seatedEyeY, s2);
+        }
+        // Smoothly align camera yaw toward horse forward so 1st-person has zero snap on completion!
+        const camGoal = this.horseYaw + Math.PI;
+        this.yaw = ma.fromCamYaw + shortestAngleDelta(ma.fromCamYaw, camGoal) * (p * p * (3 - 2 * p));
+      } else {
+        // Dismount: swing smoothly down from saddle to the chosen side ground point
+        const s = p * p * (3 - 2 * p);
+        const arcLift = Math.sin(s * Math.PI) * 0.16 * (ma.horseHeightScale || 1.0);
+        curX = THREE.MathUtils.lerp(saddleX, ma.toX, s);
+        curY = THREE.MathUtils.lerp(saddleRootY, ma.toY, s) + arcLift;
+        curZ = THREE.MathUtils.lerp(saddleZ, ma.toZ, s);
+        curYaw = this.horseYaw + shortestAngleDelta(this.horseYaw, stirrupFaceYaw) * Math.sin(s * Math.PI * 0.65);
+        curEyeY = THREE.MathUtils.lerp(seatedEyeY, ma.toY + this.eyeHeight, s);
+      }
+
+      this.characterRig.group.position.set(curX, curY, curZ);
+      this.characterRig.group.rotation.y = curYaw;
+      this.bodyYaw = curYaw;
+      this.position.set(curX, curEyeY, curZ);
     } else if (this.activeWagon) {
       const seatPos = this.wagonSeat === 'passenger'
         ? this.activeWagon.getPassengerWorldPosition(this._tmpVecD)

@@ -288,13 +288,16 @@ export function addLantern(parent, mats, lighting, x, y, z, {
   base.position.y = -0.24;
   lanternGroup.add(base);
 
-  const glassMat = new THREE.MeshStandardMaterial({
-    color: 0xffdf9e,
-    emissive: new THREE.Color(0xff9b38),
-    emissiveIntensity: 1.5,
-    roughness: 0.25
-  });
-  lighting.registerEmissiveGlass(glassMat, { maxEmissive: 2.2, alwaysOn });
+  const glassMat = (alwaysOn ? mats.lanternGlassAlwaysOn : mats.lanternGlass) || (() => {
+    const m = new THREE.MeshStandardMaterial({
+      color: 0xffdf9e,
+      emissive: new THREE.Color(0xff9b38),
+      emissiveIntensity: 1.5,
+      roughness: 0.25
+    });
+    lighting?.registerEmissiveGlass?.(m, { maxEmissive: 2.2, alwaysOn });
+    return m;
+  })();
   const globe = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.08, 0.22, 8), glassMat);
   globe.position.y = -0.11;
   lanternGroup.add(globe);
@@ -428,7 +431,7 @@ export function createEnterableBuilding({
     addWalkableFloor(walkableSurfaces, group, 0, 0, width, depth, floorY + 0.05);
   } else {
     // Subtle packed-earth interior floor pad flush with terrain
-    const dirtMat = new THREE.MeshStandardMaterial({ color: 0x7c6244, roughness: 0.98, shadowSide: THREE.DoubleSide });
+    const dirtMat = mats.dirtFloor || new THREE.MeshStandardMaterial({ color: 0x7c6244, roughness: 0.98, shadowSide: THREE.DoubleSide });
     addBox(group, width - 0.1, 0.06, depth - 0.1, dirtMat, 0, 0.01, 0, { cast: false });
   }
 
