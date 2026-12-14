@@ -48,7 +48,7 @@ import {
   addWheelbarrow,
   addWoodenBench
 } from './streetProps.js';
-import { addCobblestoneRoad } from './easternArchitecture.js';
+import { addCaravanStagingYard, addCobblestoneRoad } from './easternArchitecture.js';
 
 /**
  * Reusable 4-building Western Frontier / Regional Settlement builder with 9 distinct per-town
@@ -971,6 +971,20 @@ export function buildWesternSettlement(scene, lighting, colliders = [], {
     villageGroup.add(post);
     addWorldCollider(colliders, post, 0, 1.7, 0, 0.28, 3.4, 0.28);
   }
+
+  // Compact Frontier Caravan Trail Turnout on western village edge
+  addCaravanStagingYard(villageGroup, m, lighting, {
+    x: wx(-34),
+    y: getTerrainHeight(wx(-34), wz(-13)),
+    z: wz(-13),
+    rotY: 0,
+    tier: 'frontier_settlement',
+    townName: name,
+    colliders
+  });
+  addHitchingPost(villageGroup, m, wx(-38), getTerrainHeight(wx(-38), wz(-14)), wz(-14), 0, { colliders, interactables, title: `${name} Caravan Hitching Post` });
+  const vYardFire = addCampfire(villageGroup, m, lighting, wx(-31), getTerrainHeight(wx(-31), wz(-15)), wz(-15));
+  if (animatedFlames) animatedFlames.push(vYardFire);
 
   // Split-Rail Fences
   const fenceRuns = [

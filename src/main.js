@@ -279,6 +279,7 @@ const stableSystem = createStableSystem({
   wagonManager,
   npcSim,
   interactables,
+  colliders,
   getSupportHeight: sampleSupportY
 });
 const contractSystem = createContractSystem({ npcSim, survivalState, characterRig, npcMemory, stableSystem });
@@ -740,6 +741,7 @@ function applyQualityPreset(preset) {
     camera.far = 1450;
   }
   camera.updateProjectionMatrix();
+  lighting.syncFarPlane(camera.far);
   renderer.setSize(window.innerWidth, window.innerHeight);
 }
 
@@ -885,6 +887,7 @@ if (savedRun) {
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
+  lighting.syncFarPlane(camera.far);
   renderer.setSize(window.innerWidth, window.innerHeight);
   controller.handleResize();
 });

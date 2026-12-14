@@ -16,6 +16,7 @@ import {
   addBarberStation,
   addBarrel,
   addBed,
+  addCampfire,
   addCounter,
   addCoveredWagon,
   addCrate,
@@ -34,6 +35,7 @@ import {
   registerWantedBoardInteractable
 } from './interiorProps.js';
 import {
+  addCaravanStagingYard,
   addChurchSteeple,
   addCobblestoneRoad,
   addGasLampPost,
@@ -767,7 +769,19 @@ export function buildRailheadTown(scene, lighting, colliders = [], {
     addWorldCollider(colliders, well, 0, 1.0, 0, 2.0, 2.0, 2.0);
   }
 
-  addCoveredWagon(townGroup, m, wx(-46), wy(-46, 6.2), wz(6.2), -Math.PI / 2 + 0.1, { colliders });
+  // Medium Railhead Caravan Staging Post on western edge (open to Main St for living NPC caravans)
+  addCaravanStagingYard(townGroup, m, lighting, {
+    x: wx(-54),
+    y: wy(-54, 16),
+    z: wz(16),
+    rotY: Math.PI,
+    tier: 'railhead_town',
+    townName: name,
+    colliders
+  });
+  const rYardFire = addCampfire(townGroup, m, lighting, wx(-60), wy(-60, 18.5), wz(18.5));
+  if (animatedFlames) animatedFlames.push(rYardFire);
+  addHitchingPost(townGroup, m, wx(-48.5), wy(-48.5, 10.5), wz(10.5), 0, { colliders, interactables, title: `${name} Caravan Hitching Post` });
   addHitchingPost(townGroup, m, wx(-16), wy(-16, -7.8), wz(-7.8), 0, { colliders, interactables, title: `${name} West Hitching Post` });
   addHitchingPost(townGroup, m, wx(14), wy(14, -7.8), wz(-7.8), 0, { colliders, interactables, title: `${name} East Hitching Post` });
 

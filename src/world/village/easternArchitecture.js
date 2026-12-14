@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { createSignTexture } from '../textures.js';
-import { addBox, addWalkableFloor, addWorldCollider } from './buildingHelpers.js';
+import { addBox, addLantern, addWalkableFloor, addWorldCollider } from './buildingHelpers.js';
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 
@@ -1199,6 +1199,140 @@ export function addDockedSteamship(parent, mats, smokePuffs, {
   for (const lz of [-3.2, 3.2]) {
     addScaledBox(g, 3.4, 0.72, 1.15, mats.clothCream, -4.5, 7.15, lz);
   }
+
+  return g;
+}
+
+// =============================================================================
+// 11. TIER-DISTINCT CARAVAN STAGING YARDS (Port City / Railhead / Frontier)
+// =============================================================================
+export function addCaravanStagingYard(parent, mats, lighting, {
+  x = 0,
+  y = 0,
+  z = 0,
+  rotY = 0,
+  tier = 'frontier_settlement',
+  townName = '',
+  colliders = null
+} = {}) {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  g.rotation.y = rotY;
+  parent.add(g);
+
+  const isPort = tier === 'port_city';
+  const isRail = tier === 'railhead_town';
+  const width = isPort ? 20.0 : isRail ? 14.4 : 9.2;
+  const depth = isPort ? 12.0 : isRail ? 9.6 : 6.4;
+  const halfW = width * 0.5;
+  const halfD = depth * 0.5;
+  const sideLen = isPort || isRail ? depth : depth * 0.55;
+  const sideCenterZ = isPort || isRail ? 0 : -halfD + sideLen * 0.5;
+
+  // Ground apron for Port Cities (cobblestone) and Railheads (stone/gravel pad)
+  if (isPort) {
+    const apronGeo = scaleBoxUVs(new THREE.BoxGeometry(width, 0.08, depth), width / 3.4, depth / 3.4);
+    const apron = new THREE.Mesh(apronGeo, mats.cobblestoneRoad || mats.cobblestone || mats.stone);
+    apron.position.y = 0.03;
+    apron.receiveShadow = true;
+    apron.castShadow = false;
+    g.add(apron);
+  } else if (isRail) {
+    const apron = new THREE.Mesh(new THREE.BoxGeometry(width, 0.06, depth), mats.stone);
+    apron.position.y = 0.02;
+    apron.receiveShadow = true;
+    apron.castShadow = false;
+    g.add(apron);
+  }
+
+  const railMat = isPort ? mats.woodDark : (mats.woodWeathered || mats.woodWarm);
+  const postMat = isPort ? mats.limestone : mats.woodDark;
+
+  const addFenceRun = (cx, cz, len, axis, isStoneWall) => {
+    const alongX = axis === 'x';
+    if (isStoneWall) {
+      // Grand port city dressed-stone low wall + timber top rail
+      addScaledBox(g, alongX ? len : 0.42, 0.58, alongX ? 0.42 : len, mats.limestone || mats.stone, cx, 0.29, cz);
+      addScaledBox(g, alongX ? len + 0.08 : 0.48, 0.12, alongX ? 0.48 : len + 0.08, mats.stone, cx, 0.62, cz, { cast: false });
+      addScaledBox(g, alongX ? len : 0.14, 0.12, alongX ? 0.14 : len, mats.woodDark, cx, 1.12, cz);
+    } else {
+      // Split-rail timber fence (2 horizontal rails)
+      addScaledBox(g, alongX ? len : 0.12, 0.11, alongX ? 0.12 : len, railMat, cx, 0.50, cz);
+      addScaledBox(g, alongX ? len : 0.12, 0.11, alongX ? 0.12 : len, railMat, cx, 1.02, cz);
+    }
+
+    const postSpacing = isPort ? 3.2 : 2.6;
+    const count = Math.max(2, Math.round(len / postSpacing));
+    for (let i = 0; i <= count; i++) {
+      const offset = -len * 0.5 + (i / count) * len;
+      const px = alongX ? cx + offset : cx;
+      const pz = alongX ? cz : cz + offset;
+      if (isStoneWall) {
+        addScaledBox(g, 0.46, 1.32, 0.46, postMat, px, 0.66, pz);
+        addScaledBox(g, 0.54, 0.10, 0.54, mats.stone, px, 1.35, pz, { cast: false });
+      } else {
+        addScaledBox(g, 0.16, 1.28, 0.16, postMat, px, 0.64, pz);
+      }
+    }
+
+    if (colliders) {
+      const cw = alongX ? len + 0.24 : (isStoneWall ? 0.56 : 0.30);
+      const cd = alongX ? (isStoneWall ? 0.56 : 0.30) : len + 0.24;
+      addWorldCollider(colliders, g, cx, 0.68, cz, cw, 1.38, cd);
+    }
+  };
+
+  // Back wall/fence (-Z) and Left/Right side walls (-X, +X); Front (+Z) stays wide open for wagons!
+  addFenceRun(0, -halfD, width, 'x', isPort);
+  addFenceRun(-halfW, sideCenterZ, sideLen, 'z', isPort);
+  addFenceRun(halfW, sideCenterZ, sideLen, 'z', isPort);
+
+  // Entrance lantern posts (Port City gets grand twin gate pillars; Railhead gets 1 corner lantern post)
+  if (isPort) {
+    for (const sx of [-halfW, halfW]) {
+      addScaledBox(g, 0.54, 3.25, 0.54, mats.limestone || mats.stone, sx, 1.62, halfD);
+      addScaledBox(g, 0.64, 0.14, 0.64, mats.stone, sx, 3.30, halfD, { cast: false });
+      const armDir = sx < 0 ? 1 : -1;
+      addScaledBox(g, 0.65, 0.12, 0.12, mats.iron || mats.woodDark, sx + armDir * 0.32, 3.05, halfD);
+      addLantern(g, mats, lighting, sx + armDir * 0.58, 2.75, halfD, { intensity: 12, distance: 20 });
+      if (colliders) addWorldCollider(colliders, g, sx, 1.65, halfD, 0.68, 3.3, 0.68);
+    }
+  } else if (isRail) {
+    const lx = -halfW;
+    addScaledBox(g, 0.20, 3.2, 0.20, mats.woodDark, lx, 1.6, halfD);
+    addScaledBox(g, 0.68, 0.12, 0.12, mats.woodDark, lx + 0.28, 3.05, halfD);
+    addLantern(g, mats, lighting, lx + 0.55, 2.76, halfD, { intensity: 10, distance: 17 });
+    if (colliders) addWorldCollider(colliders, g, lx, 1.6, halfD, 0.34, 3.2, 0.34);
+  }
+
+  // Tier-appropriate Signboard mounted cleanly at the back fence (-halfD)
+  const signW = isPort ? 5.6 : isRail ? 4.2 : 3.0;
+  const signH = isPort ? 1.15 : isRail ? 0.92 : 0.72;
+  const signY = isPort ? 2.55 : isRail ? 2.25 : 1.88;
+  const titleText = isPort
+    ? `${(townName || 'PORT').toUpperCase()} CARAVAN DEPOT`
+    : isRail
+      ? 'CARAVAN STAGING POST'
+      : 'TRAIL TURNOUT';
+  const subText = isPort
+    ? 'WESTWARD OUTFITTING · WAGONS · ESCORTS'
+    : isRail
+      ? 'WAGONS · OUTRIDERS · DEPARTURES'
+      : 'CARAVAN MUSTER POINT';
+  const signTex = createSignTexture(titleText, subText, {
+    bg: isPort ? '#222b38' : isRail ? '#3a2a1d' : '#4a3624',
+    fg: isPort ? '#f4e3bc' : '#f2dfc0',
+    border: isPort ? '#c5a055' : '#8a6b48'
+  });
+  const signMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.78 });
+  const signPostOff = signW * 0.42;
+  for (const spx of [-signPostOff, signPostOff]) {
+    addScaledBox(g, 0.16, signY + 0.35, 0.16, mats.woodDark, spx, (signY + 0.35) * 0.5, -halfD + 0.16);
+  }
+  addScaledBox(g, signW + 0.16, signH + 0.14, 0.14, mats.woodDark, 0, signY, -halfD + 0.16);
+  const signFace = new THREE.Mesh(new THREE.PlaneGeometry(signW, signH), signMat);
+  signFace.position.set(0, signY, -halfD + 0.25);
+  g.add(signFace);
 
   return g;
 }

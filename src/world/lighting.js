@@ -218,6 +218,7 @@ export class DayNightLighting {
       fog: false
     });
     this.skyMesh = new THREE.Mesh(skyGeo, skyMat);
+    this.skyMesh.frustumCulled = false;
     scene.add(this.skyMesh);
 
     // Lightweight volumetric sunbeam shafts (additive cones oriented along sun rays, zero lag)
@@ -226,6 +227,7 @@ export class DayNightLighting {
 
     // Procedural Starfield dome
     this.stars = this._createStarfield();
+    this.stars.frustumCulled = false;
     scene.add(this.stars);
 
     // Subtle drifting sunlight dust motes
@@ -233,6 +235,18 @@ export class DayNightLighting {
     scene.add(this.dust);
 
     this.update(0, new THREE.Vector3());
+  }
+
+  syncFarPlane(cameraFar) {
+    if (!Number.isFinite(cameraFar) || cameraFar <= 0) return;
+    // Keep sky dome & starfield safely inside the camera far plane at every quality preset
+    const targetSkyRadius = Math.max(200, cameraFar * 0.90);
+    if (this.skyMesh) {
+      this.skyMesh.scale.setScalar(targetSkyRadius / 1150);
+    }
+    if (this.stars) {
+      this.stars.scale.setScalar((targetSkyRadius * 0.92) / 1040);
+    }
   }
 
   _createSunShafts() {

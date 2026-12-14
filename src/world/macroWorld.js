@@ -2242,6 +2242,44 @@ export function createMacroWorld(seed = DEFAULT_WORLD_SEED) {
   };
 }
 
+/**
+ * Shared Caravan Staging Yard world anchor for any settlement (used by both 3D town builders & npcWorldSim!).
+ * Guarantees caravans always muster & disband cleanly inside open staging yards—never inside buildings.
+ */
+export function getSettlementStagingYard(s) {
+  if (!s) return null;
+  if (s.tier === 'port_city') {
+    const isNorthern = s.id === 'cape_halcyon' || s.z < -2000;
+    const yardSign = isNorthern ? -1 : 1;
+    return {
+      x: s.x - 73,
+      z: s.z - 16 * yardSign,
+      dirX: -0.96,
+      dirZ: 0.28 * yardSign,
+      rotY: isNorthern ? Math.PI : 0,
+      tier: 'port_city'
+    };
+  }
+  if (s.tier === 'railhead_town') {
+    return {
+      x: s.x - 54,
+      z: s.z + 16,
+      dirX: -0.94,
+      dirZ: -0.34,
+      rotY: Math.PI,
+      tier: 'railhead_town'
+    };
+  }
+  return {
+    x: s.x - 34,
+    z: s.z - 13,
+    dirX: -0.95,
+    dirZ: 0.30,
+    rotY: 0,
+    tier: 'frontier_settlement'
+  };
+}
+
 let _cachedMacroWorld = null;
 export function getMacroWorld() {
   if (!_cachedMacroWorld) {

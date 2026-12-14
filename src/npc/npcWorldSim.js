@@ -1,4 +1,4 @@
-import { getMacroWorld } from '../world/macroWorld.js';
+import { getMacroWorld, getSettlementStagingYard } from '../world/macroWorld.js';
 import { WORLD_CONFIG } from '../config/worldConfig.js';
 import { HORSE_STANDARD_STATS, getBreedStats } from '../character/horseSchema.js';
 import {
@@ -50,6 +50,7 @@ export class NpcWorldSimulation {
 
     this.groups = [];
     this._nextGroupId = 1;
+    this._townCaravanCooldowns = new Map(); // Map<settlementId, simDay> so towns never drain back-to-back
 
     // Regional word-of-mouth rumors (can draw nearby outlaws or marshals without global omniscience!)
     this.rumors = [];
@@ -555,6 +556,14 @@ export class NpcWorldSimulation {
     const minReserve = originLoc?.tier === 'port_city' ? 18 : originLoc?.tier === 'railhead_town' ? 10 : 6;
     if (pool.length <= minReserve + 3) return null;
 
+    const isStaging = Boolean(staging || initialProgress === 0);
+    if (isStaging) {
+      // Only 1 caravan can muster in a town's staging yard at a time, with a cooldown between departures
+      if (this.groups.some((gr) => gr.mode === 'staging' && gr.fromId === originId)) return null;
+      const cdUntil = this._townCaravanCooldowns.get(originId) || 0;
+      if (forcedDepartHours === null && this.simDays < cdUntil) return null;
+    }
+
     // Strongly bias migration East -> West (classic 1865 westward expansion!), with occasional trade trips east
     const westwardRoutes = outgoing.filter((rt) => rt.westward);
     const chosenRoute =
@@ -563,9 +572,18 @@ export class NpcWorldSimulation {
         : outgoing[Math.floor(this.rng() * outgoing.length)];
 
     const isMerchant = kind === GROUP_KIND.MERCHANT;
-    const size = isMerchant
-      ? Math.min(pool.length - minReserve, 2 + Math.floor(this.rng() * 2))
-      : Math.min(pool.length - minReserve, 4 + Math.floor(this.rng() * 5));
+    const availSurplus = Math.max(0, pool.length - minReserve);
+    let targetSize;
+    if (isMerchant) {
+      targetSize = Math.min(availSurplus, 2 + Math.floor(this.rng() * 2));
+    } else {
+      // Balanced caravan sizes: usually 4–6, with occasional 7–9 grand wagon trains out of Port Cities
+      const largeTrain = originLoc?.tier === 'port_city' && availSurplus >= 7 && this.rng() < 0.25;
+      const desired = largeTrain ? (7 + Math.floor(this.rng() * 3)) : (4 + Math.floor(this.rng() * 3));
+      targetSize = Math.min(availSurplus, desired);
+    }
+    // Staging caravans start with just 2 founders waiting in the yard; townsfolk join gradually over time!
+    const initialSize = isStaging ? Math.min(2, targetSize) : targetSize;
     const groupId = this._nextGroupId++;
     const members = [];
 
@@ -579,7 +597,7 @@ export class NpcWorldSimulation {
     };
 
     let guardAttempts = 0;
-    while (members.length < size && pool.length > minReserve && guardAttempts < 32) {
+    while (members.length < initialSize && pool.length > minReserve && guardAttempts < 32) {
       guardAttempts++;
       const pickIdx = Math.floor(this.rng() * pool.length);
       const id = pool[pickIdx];
@@ -587,7 +605,7 @@ export class NpcWorldSimulation {
       this.registry.assignToGroup(id, originId, groupId, members);
 
       const spouseId = this.social ? this.social.getSpouseId(id) : -1;
-      if (spouseId !== -1 && !isTownMarshal(spouseId) && members.length < size && pool.includes(spouseId)) {
+      if (spouseId !== -1 && !isTownMarshal(spouseId) && members.length < initialSize && pool.includes(spouseId)) {
         this.registry.assignToGroup(spouseId, originId, groupId, members);
       }
     }
@@ -618,7 +636,32 @@ export class NpcWorldSimulation {
     const cruiseSpeed = HORSE_STANDARD_STATS.walkSpeed * 0.94 * slowestHorse.speedMult;
 
     const hurryRun = Boolean(inHurry || (isMerchant && this.rng() < 0.35));
-    const isStaging = Boolean(staging || initialProgress === 0);
+
+    // Place staging caravans in the town's open Caravan Staging Yard (never inside buildings!)
+    let spawnX = this._sampleOut.x;
+    let spawnZ = this._sampleOut.z;
+    let spawnDirX = this._sampleOut.dirX;
+    let spawnDirZ = this._sampleOut.dirZ;
+    let spawnProgress = initialProgress === 0 ? 0.012 : initialProgress;
+    if (isStaging && originLoc) {
+      const yard = getSettlementStagingYard(originLoc);
+      const routeLen = Math.max(250, chosenRoute.totalLength || 2000);
+      if (yard) {
+        spawnX = yard.x;
+        spawnZ = yard.z;
+        spawnDirX = yard.dirX;
+        spawnDirZ = yard.dirZ;
+        const yardDist = Math.hypot(yard.x - originLoc.x, yard.z - originLoc.z);
+        spawnProgress = Math.min(0.08, Math.max(0.012, yardDist / routeLen));
+      } else {
+        spawnProgress = Math.min(0.09, ((originLoc.radiusX || 48) + 16) / routeLen);
+        sampleRouteAt(chosenRoute, spawnProgress, this._sampleOut);
+        spawnX = this._sampleOut.x;
+        spawnZ = this._sampleOut.z;
+        spawnDirX = this._sampleOut.dirX;
+        spawnDirZ = this._sampleOut.dirZ;
+      }
+    }
 
     // Leader chooses a scheduled clock departure time (hurried gold deliverers may even leave at night!)
     const curHour = (this.simDays % 1) * 24;
@@ -647,7 +690,7 @@ export class NpcWorldSimulation {
       fromId: originId,
       toId: chosenRoute.toId,
       route: chosenRoute,
-      progress: initialProgress === 0 ? 0.012 : initialProgress,
+      progress: spawnProgress,
       direction: 1,
       isLoop: false,
       pingPong: false,
@@ -661,11 +704,14 @@ export class NpcWorldSimulation {
       departSimDay: isStaging ? departSimDay : 0,
       playerDriven: false,
       playerContractRole: null,
-      x: this._sampleOut.x,
-      z: this._sampleOut.z,
-      dirX: this._sampleOut.dirX,
-      dirZ: this._sampleOut.dirZ,
+      x: spawnX,
+      z: spawnZ,
+      dirX: spawnDirX,
+      dirZ: spawnDirZ,
       memberIds: members,
+      targetSize,
+      minReserve,
+      nextRecruitSimDay: isStaging ? this.simDays + 0.016 + this.rng() * 0.014 : 0,
       cargoValue: cargoVal,
       mode: isStaging ? 'staging' : 'migrate',
       interceptTargetId: -1,
@@ -809,6 +855,7 @@ export class NpcWorldSimulation {
 
       if (g.mode === 'staging') {
         g.speed = 0;
+        this._tickStagingRecruitment(g);
         if (g.departSimDay > 0 && this.simDays >= g.departSimDay) {
           this.departCaravanNow(g.id);
         }
@@ -886,6 +933,45 @@ export class NpcWorldSimulation {
     this._resolveGroupProximityEncounters();
   }
 
+  _tickStagingRecruitment(g) {
+    if (!g.targetSize || g.memberIds.length >= g.targetSize) return;
+    if (this.simDays < (g.nextRecruitSimDay || 0)) return;
+    g.nextRecruitSimDay = this.simDays + 0.020 + this.rng() * 0.014;
+
+    const pool = this.registry.settlementPools.get(g.fromId);
+    const reserve = g.minReserve || 6;
+    if (!pool || pool.length <= reserve) return;
+
+    // Townspeople hear about the mustering caravan and organically decide whether to join
+    if (this.rng() > 0.42) return;
+
+    const isTownMarshal = (npcId) => {
+      if (this.registry.role[npcId] === NPC_ROLE.MARSHAL) return true;
+      const prof = this.social?.profiles?.get(npcId);
+      return prof?.job === 'marshal';
+    };
+
+    for (let attempt = 0; attempt < 10 && pool.length > reserve; attempt++) {
+      const id = pool[Math.floor(this.rng() * pool.length)];
+      if (isTownMarshal(id)) continue;
+      this.registry.assignToGroup(id, g.fromId, g.id, g.memberIds);
+
+      // Keep married couples together when room permits
+      const spouseId = this.social ? this.social.getSpouseId(id) : -1;
+      if (spouseId !== -1 && !isTownMarshal(spouseId) && g.memberIds.length < g.targetSize && pool.length > reserve && pool.includes(spouseId)) {
+        this.registry.assignToGroup(spouseId, g.fromId, g.id, g.memberIds);
+      }
+
+      // Add a flanking outrider horse if this is a settler caravan growing past 2 founders
+      if (g.kind === GROUP_KIND.CARAVAN && g.horseTeam && g.horseTeam.length < 4 && g.memberIds.length >= 3) {
+        const riderBreeds = ['quarter_horse', 'mustang', 'morgan', 'warmblood', 'thoroughbred'];
+        const br = riderBreeds[Math.floor(this.rng() * riderBreeds.length)];
+        g.horseTeam.push(getBreedStats(br, { randomize: true, seed: (g.id * 3137) ^ (g.horseTeam.length * 5297) }));
+      }
+      break;
+    }
+  }
+
   departCaravanNow(groupId) {
     const g = this.groups.find((gr) => gr.id === groupId);
     if (!g || (g.kind !== GROUP_KIND.CARAVAN && g.kind !== GROUP_KIND.MERCHANT)) return false;
@@ -893,6 +979,7 @@ export class NpcWorldSimulation {
     g.mode = 'migrate';
     g.departSimDay = 0;
     g.speed = g.cruiseSpeed || HORSE_STANDARD_STATS.walkSpeed * 0.85;
+    this._townCaravanCooldowns.set(g.fromId, this.simDays + 0.22);
     this._loadGroupNewsFromSettlement(g, g.fromId);
     const originLoc = this.routes.byId.get(g.fromId);
     const destLoc = this.routes.byId.get(g.toId);

@@ -88,11 +88,12 @@ export function generateStableHorseRecord(seed, { preferredBreed = null, ownerId
 }
 
 export class StableSystem {
-  constructor({ scene, wagonManager, npcSim, interactables = [], getSupportHeight = null } = {}) {
+  constructor({ scene, wagonManager, npcSim, interactables = [], colliders = null, getSupportHeight = null } = {}) {
     this.scene = scene;
     this.wagonManager = wagonManager;
     this.npcSim = npcSim;
     this.interactables = interactables;
+    this.colliders = colliders;
     this.getSupportHeight = getSupportHeight || ((x, z) => getTerrainHeight(x, z));
 
     this.macroWorld = getMacroWorld();
@@ -102,6 +103,7 @@ export class StableSystem {
     this._corralGroup = new THREE.Group();
     this._corralGroup.name = 'HydratedStableCorral';
     this.scene.add(this._corralGroup);
+    this._corralColliders = [];
     this._hydratedHorses = []; // { record, rig }
     this._hydratedPreviewWagons = []; // Static yard display wagons for sale/rent
     this._economyAccumDays = 0;
@@ -515,6 +517,13 @@ export class StableSystem {
     while (this._corralGroup.children.length > 0) {
       this._corralGroup.remove(this._corralGroup.children[0]);
     }
+    if (this.colliders && this._corralColliders.length > 0) {
+      for (let i = 0; i < this._corralColliders.length; i++) {
+        const idx = this.colliders.indexOf(this._corralColliders[i]);
+        if (idx !== -1) this.colliders.splice(idx, 1);
+      }
+    }
+    this._corralColliders = [];
     this._hydratedHorses = [];
     this._hydratedPreviewWagons = [];
   }
@@ -524,27 +533,70 @@ export class StableSystem {
     if (!stable) return;
 
     const baseY = this.getSupportHeight(stable.x, stable.z, 20);
-    // Simple stylized split-rail wooden corral fence + livery hitching sign
-    const railMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2d, roughness: 0.9, flatShading: true });
-    const postGeo = new THREE.BoxGeometry(0.16, 1.35, 0.16);
+    // Complete 4-sided enclosed split-rail wooden corral fence with exact 1-to-1 Box3 colliders!
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x563921, roughness: 0.92, flatShading: true });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x735032, roughness: 0.88, flatShading: true });
+    const postGeo = new THREE.BoxGeometry(0.18, 1.42, 0.18);
     const halfW = 8.0;
     const halfD = 6.0;
-    for (let sx = -halfW; sx <= halfW; sx += 4.0) {
+
+    // 1. Perimeter fence posts evenly spaced along ALL 4 sides
+    for (let sx = -halfW; sx <= halfW + 0.01; sx += 3.2) {
+      const cx = Math.min(halfW, sx);
       for (const sz of [-halfD, halfD]) {
-        if (sz === halfD && Math.abs(sx) < 2.2) continue; // Corral gate opening!
-        const py = this.getSupportHeight(stable.x + sx, stable.z + sz, baseY + 1);
-        const post = new THREE.Mesh(postGeo, railMat);
-        post.position.set(stable.x + sx, py + 0.65, stable.z + sz);
+        const py = this.getSupportHeight(stable.x + cx, stable.z + sz, baseY + 1);
+        const post = new THREE.Mesh(postGeo, postMat);
+        post.position.set(stable.x + cx, py + 0.68, stable.z + sz);
+        post.castShadow = true;
         this._corralGroup.add(post);
       }
     }
-    const backRail = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2, 0.11, 0.08), railMat);
-    backRail.position.set(stable.x, baseY + 1.05, stable.z - halfD);
-    this._corralGroup.add(backRail);
-    for (const side of [-halfW, halfW]) {
-      const sideRail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.11, halfD * 2), railMat);
-      sideRail.position.set(stable.x + side, baseY + 1.05, stable.z);
-      this._corralGroup.add(sideRail);
+    for (let sz = -halfD + 3.0; sz < halfD - 0.5; sz += 3.0) {
+      for (const sx of [-halfW, halfW]) {
+        const py = this.getSupportHeight(stable.x + sx, stable.z + sz, baseY + 1);
+        const post = new THREE.Mesh(postGeo, postMat);
+        post.position.set(stable.x + sx, py + 0.68, stable.z + sz);
+        post.castShadow = true;
+        this._corralGroup.add(post);
+      }
+    }
+
+    // 2. Full 2-tier horizontal rails on ALL 4 sides (front, back, left, right — fully enclosed!)
+    const railHeights = [0.56, 1.12];
+    const fbGeo = new THREE.BoxGeometry(halfW * 2 + 0.16, 0.11, 0.09);
+    const lrGeo = new THREE.BoxGeometry(0.09, 0.11, halfD * 2 + 0.16);
+    for (const rh of railHeights) {
+      for (const sz of [-halfD, halfD]) {
+        const ry = this.getSupportHeight(stable.x, stable.z + sz, baseY + 1);
+        const rail = new THREE.Mesh(fbGeo, railMat);
+        rail.position.set(stable.x, ry + rh, stable.z + sz);
+        rail.castShadow = true;
+        this._corralGroup.add(rail);
+      }
+      for (const sx of [-halfW, halfW]) {
+        const ry = this.getSupportHeight(stable.x + sx, stable.z, baseY + 1);
+        const rail = new THREE.Mesh(lrGeo, railMat);
+        rail.position.set(stable.x + sx, ry + rh, stable.z);
+        rail.castShadow = true;
+        this._corralGroup.add(rail);
+      }
+    }
+
+    // 3. Matching solid Box3 colliders on all 4 corral fence walls!
+    if (this.colliders) {
+      const addFenceWallCollider = (cx, cz, w, d) => {
+        const wy = this.getSupportHeight(cx, cz, baseY + 1);
+        const box = new THREE.Box3(
+          new THREE.Vector3(cx - w * 0.5, wy - 0.3, cz - d * 0.5),
+          new THREE.Vector3(cx + w * 0.5, wy + 1.42, cz + d * 0.5)
+        );
+        this.colliders.push(box);
+        this._corralColliders.push(box);
+      };
+      addFenceWallCollider(stable.x, stable.z - halfD, halfW * 2 + 0.25, 0.30);
+      addFenceWallCollider(stable.x, stable.z + halfD, halfW * 2 + 0.25, 0.30);
+      addFenceWallCollider(stable.x - halfW, stable.z, 0.30, halfD * 2 + 0.25);
+      addFenceWallCollider(stable.x + halfW, stable.z, 0.30, halfD * 2 + 0.25);
     }
 
     // Hydrate up to 5 actual finite horses living & grazing freely inside the fenced paddock!

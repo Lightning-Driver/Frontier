@@ -36,6 +36,7 @@ import {
   registerWantedBoardInteractable
 } from './interiorProps.js';
 import {
+  addCaravanStagingYard,
   addChurchSteeple,
   addCobblestoneRoad,
   addDockCrane,
@@ -906,8 +907,16 @@ export function buildIndustrialPortCity(scene, lighting, colliders = [], {
   // 6. WESTERN CARAVAN STAGING YARD & LIVED-IN STREET, HARBOR, RAIL & ALLEY PROPS
   // =========================================================================
   const yardSign = isNorthernPort ? -1 : 1;
-  addCoveredWagon(cityGroup, m, wx(-75), wy(-75, -14 * yardSign), wz(-14 * yardSign), -Math.PI / 2 + 0.12, { colliders });
-  addCoveredWagon(cityGroup, m, wx(-68), wy(-68, -21 * yardSign), wz(-21 * yardSign), -Math.PI / 2 - 0.14, { colliders });
+  // Grand Port City Caravan Depot (open to main street so living NPC caravans roll in & out!)
+  addCaravanStagingYard(cityGroup, m, lighting, {
+    x: wx(-73),
+    y: wy(-73, -16 * yardSign),
+    z: wz(-16 * yardSign),
+    rotY: isNorthernPort ? Math.PI : 0,
+    tier: 'port_city',
+    townName: name,
+    colliders
+  });
   addHitchingPost(cityGroup, m, wx(-66), wy(-66, 8 * yardSign), wz(8 * yardSign), 0, { colliders, interactables, title: 'Westgate Hitching Post' });
   addHitchingPost(cityGroup, m, wx(37.2), wy(37.2, -8.5), wz(-8.5), 0, { colliders, interactables, title: 'Main Street Hitching Post' });
   const campFlame = addCampfire(cityGroup, m, lighting, wx(-81), wy(-81, -18 * yardSign), wz(-18 * yardSign));

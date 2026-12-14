@@ -2092,28 +2092,43 @@ export class NpcHydrator {
    */
   _computeLocalSteering(ent, desiredYaw, playerPos, playerSpeed, playerDirX, playerDirZ, playerMountedOrWagon = false) {
     const refEyeY = ent.y + 1.65;
-    const probeDist = 1.35;
+    // Multi-distance feeler probe so thin obstacles (lamp posts, hitching posts, signposts)
+    // can never slip between the NPC and a single far probe point!
     const isBlocked = (yaw) => {
-      const px = ent.x + Math.sin(yaw) * probeDist;
-      const pz = ent.z + Math.cos(yaw) * probeDist;
-      return this.collidesHorizontal(px, refEyeY, pz, 0.36, ent.x, ent.z, null);
+      const sinY = Math.sin(yaw);
+      const cosY = Math.cos(yaw);
+      return (
+        this.collidesHorizontal(ent.x + sinY * 0.42, refEyeY, ent.z + cosY * 0.42, 0.38, ent.x, ent.z, null) ||
+        this.collidesHorizontal(ent.x + sinY * 0.85, refEyeY, ent.z + cosY * 0.85, 0.38, ent.x, ent.z, null) ||
+        this.collidesHorizontal(ent.x + sinY * 1.35, refEyeY, ent.z + cosY * 1.35, 0.38, ent.x, ent.z, null)
+      );
     };
 
     let steerYaw = desiredYaw;
     let blocked = false;
     if (isBlocked(desiredYaw)) {
-      // Probe angled feelers left & right to find the clearest open sidestep angle
-      const offsets = [0.58, -0.58, 1.15, -1.15, 1.65, -1.65];
+      // Commit consistently to one sidestep direction until the path clears (prevents left/right dithering on posts)
+      let prefSide = ent._avoidSide || 0;
+      if (!prefSide) {
+        const curDiff = shortestAngleDelta(desiredYaw, ent.yaw);
+        prefSide = Math.abs(curDiff) > 0.08 ? (curDiff > 0 ? 1 : -1) : ((ent.id % 2 === 0) ? 1 : -1);
+      }
+      const mags = [0.58, 1.08, 1.58, 2.15];
       let found = false;
-      for (let i = 0; i < offsets.length; i++) {
-        const cand = desiredYaw + offsets[i];
-        if (!isBlocked(cand)) {
-          steerYaw = cand;
-          found = true;
-          break;
+      for (let i = 0; i < mags.length && !found; i++) {
+        for (const s of [prefSide, -prefSide]) {
+          const cand = desiredYaw + mags[i] * s;
+          if (!isBlocked(cand)) {
+            steerYaw = cand;
+            ent._avoidSide = s;
+            found = true;
+            break;
+          }
         }
       }
       if (!found) blocked = true;
+    } else {
+      ent._avoidSide = 0;
     }
 
     // Gentle NPC-to-NPC personal-space separation so passing pedestrians step around each other!
@@ -2956,23 +2971,25 @@ export class NpcHydrator {
             const stepZ = Math.cos(ent.yaw) * ent.speed * clampedDt;
             const refEyeY = ent.y + 1.65;
 
-            let moved = false;
+            const prevX = ent.x;
+            const prevZ = ent.z;
             if (!this.collidesHorizontal(ent.x + stepX, refEyeY, ent.z, 0.34, ent.x, ent.z, null)) {
               ent.x += stepX;
-              moved = true;
             }
             if (!this.collidesHorizontal(ent.x, refEyeY, ent.z + stepZ, 0.34, ent.x, ent.z, null)) {
               ent.z += stepZ;
-              moved = true;
             }
-            if (!moved) {
+            const actualDisp = Math.hypot(ent.x - prevX, ent.z - prevZ);
+            const expectedDisp = ent.speed * clampedDt;
+            if (actualDisp < Math.max(0.003, expectedDisp * 0.25)) {
               ent.stuckTimer += clampedDt;
               if (ent.stuckTimer > 1.2) {
                 ent.stuckTimer = 0;
+                ent._avoidSide = -(ent._avoidSide || 1);
                 ent.navPath = null;
                 if (ent.sched.stroll) ent.strollIdx = (ent.strollIdx + 1) % 8;
               }
-              ent.speed = 0;
+              if (actualDisp < 0.001) ent.speed = 0;
             } else {
               ent.stuckTimer = 0;
             }
