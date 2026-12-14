@@ -278,10 +278,12 @@ const stableSystem = createStableSystem({
   scene,
   wagonManager,
   npcSim,
+  npcMemory,
   interactables,
   colliders,
   getSupportHeight: sampleSupportY
 });
+npcSim.bindStableSystem(stableSystem);
 const contractSystem = createContractSystem({ npcSim, survivalState, characterRig, npcMemory, stableSystem });
 const herdSim = createHerdWorldSimulation({ npcSim });
 const herdHydrator = new HerdHydrator(scene, herdSim, {
@@ -303,6 +305,7 @@ herdHydrator.bindSystems({
   }
 });
 npcHydrator.bindHerdSystems(herdSim, herdHydrator);
+npcHydrator.bindStableSystem(stableSystem, wagonManager);
 combat.setHerdHydrator(herdHydrator);
 contractSystem.bindHerdSystems({ herdSim, herdHydrator, npcHydrator });
 
@@ -323,7 +326,10 @@ const stableShop = createStableShop({
   contractSystem,
   wagonManager,
   controller,
-  audio
+  audio,
+  npcMemory,
+  npcHydrator,
+  getPlayerVisible: () => buildPlayerVisibleSnapshot({ characterRig, survivalState, combat, controller })
 });
 survivalState.bindNearbyWagonResolver(() =>
   (controller.activeWagon && (controller.activeWagon.isOwned || controller.activeWagon.isRented))
@@ -502,13 +508,22 @@ controller.onFallImpact = (impactSpeed) => {
   if (dmg > 0) audio.foley.playHurtSound?.();
 };
 controller.getExtraInteractionPrompt = () => {
-  // 0. Nearby Livery & Stables Corral / Barn -> Buy/Rent finite horses & wagons, or take Horse Delivery jobs!
+  // 0a. Nearby Caravan & Wagon Yard -> Buy/Rent/Sell finite conserved wagons!
+  const nearYard = stableSystem.getNearestWagonYard(controller.position, 15.5);
+  if (nearYard) {
+    return {
+      key: 'E',
+      text: `Caravan & Wagon Yard — ${nearYard.settlementName} (${nearYard.wagons.length} wagons)`,
+      onTrigger: () => stableShop.open(nearYard.settlementId, { mode: 'wagon_yard' })
+    };
+  }
+  // 0b. Nearby Livery & Stables Corral / Barn -> Buy/Sell finite horses or take Horse Delivery jobs!
   const nearStable = stableSystem.getNearestStable(controller.position, 17.5);
   if (nearStable) {
     return {
       key: 'E',
-      text: `Livery & Stables — ${nearStable.settlementName} (${nearStable.horses.length} horses, ${nearStable.wagons.length} wagons)`,
-      onTrigger: () => stableShop.open(nearStable.settlementId)
+      text: `Livery & Stables — ${nearStable.settlementName} (${nearStable.horses.length} horses)`,
+      onTrigger: () => stableShop.open(nearStable.settlementId, { mode: 'stable' })
     };
   }
   // 0b. Nearby Harvestable Carcass, Wild Horse Taming, or Unbranded Cattle Branding!

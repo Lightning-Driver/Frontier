@@ -11,10 +11,28 @@ export class WagonManager {
     this._tmpB = new THREE.Vector3();
   }
 
-  spawnWagon(typeId, { id = null, x = 0, z = 0, yaw = 0, groundFn = null, isOwned = false, ownerId = null, isRented = false, rentedFromId = null } = {}) {
+  spawnWagon(typeId, {
+    id = null,
+    x = 0,
+    z = 0,
+    yaw = 0,
+    groundFn = null,
+    isOwned = false,
+    isStolen = false,
+    stolenFromId = null,
+    stolenFromName = null,
+    stolenAtSimDay = 0,
+    ownerId = null,
+    isRented = false,
+    rentedFromId = null
+  } = {}) {
     const y = groundFn ? groundFn(x, z) : getTerrainHeight(x, z);
     const wagon = createWagonRig(typeId, { id, x, y, z, yaw });
     wagon.isOwned = Boolean(isOwned);
+    wagon.isStolen = Boolean(isStolen);
+    wagon.stolenFromId = stolenFromId || null;
+    wagon.stolenFromName = stolenFromName || null;
+    wagon.stolenAtSimDay = stolenAtSimDay || 0;
     wagon.ownerId = ownerId;
     wagon.isRented = Boolean(isRented);
     wagon.rentedFromId = rentedFromId;

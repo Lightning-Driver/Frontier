@@ -111,6 +111,11 @@ export class NpcHydrator {
     this.herdHydrator = herdHydrator || null;
   }
 
+  bindStableSystem(stableSystem, wagonManager = null) {
+    this.stableSystem = stableSystem || null;
+    this.wagonManager = wagonManager || null;
+  }
+
   /**
    * Returns world positions of all hydrated mounted cowboys (hired crew + NPC cattle drives)
    * so HerdHydrator applies realistic herding pressure & stray containment.
@@ -601,12 +606,45 @@ export class NpcHydrator {
       if (dist > HYDRATE_GROUP_RADIUS) continue;
       activeGroupIds.add(g.id);
 
-      // Hydrate a rolling Prairie Schooner or Buckboard WITH hitched draft horses pulling it!
-      const isWagonGroup = g.kind === GROUP_KIND.CARAVAN || g.kind === GROUP_KIND.MERCHANT;
+      // Neutral trail sighting: passing caravans/travelers quietly notice if the player is leading extra horses OR hauling a wagon!
+      // They don't suspect anything on the trail—only if they later reach a town with an unsolved horse/wagon theft.
+      if (
+        dist <= 52 &&
+        g.kind !== GROUP_KIND.OUTLAW &&
+        (g.mode === 'migrate' || g.mode === 'patrol') &&
+        this.getPlayerSnapshot
+      ) {
+        const nowSec = performance.now() * 0.001;
+        if (!g._lastTrailSightingSec || nowSec - g._lastTrailSightingSec > 90) {
+          const extraHorses = (this.stableSystem?.playerExtraHorses || []).filter((h) => !h.isDelivery);
+          const nearPlayerWagon = this.wagonManager?.findNearestPlayerWagon?.(playerPos, 24) || null;
+          if (extraHorses.length > 0 || nearPlayerWagon) {
+            g._lastTrailSightingSec = nowSec;
+            if (!g.carriedSightings) g.carriedSightings = [];
+            g.carriedSightings.push({
+              playerVisible: this.getPlayerSnapshot(),
+              extraHorseCount: extraHorses.length,
+              stolenCount: extraHorses.filter((h) => h.record?.isStolen).length,
+              hasWagon: Boolean(nearPlayerWagon),
+              wagonType: nearPlayerWagon?.spec?.id || null,
+              wagonName: nearPlayerWagon?.spec?.name || null,
+              distance: dist,
+              visibility: dist < 24 ? 0.95 : 0.78,
+              x: playerPos.x,
+              z: playerPos.z,
+              simDay: this.npcSim?.simDays || 1.0
+            });
+            if (g.carriedSightings.length > 6) g.carriedSightings.shift();
+          }
+        }
+      }
+
+      // Hydrate a rolling Prairie Schooner or Buckboard ONLY if this caravan actually rented one from a town's finite yard!
+      const isWagonGroup = (g.kind === GROUP_KIND.CARAVAN || g.kind === GROUP_KIND.MERCHANT) && g.hasRentedWagon !== false;
       if (isWagonGroup && !this._activeWagons.has(g.id) && this._activeWagons.size < 3) {
         const y = this.getSupportHeight(g.x, g.z, 20);
         const yaw = Math.atan2(g.dirX, g.dirZ);
-        const wType = g.kind === GROUP_KIND.MERCHANT && g.cargoValue < 70 ? 'buckboard' : 'prairie_schooner';
+        const wType = g.rentedWagonType || (g.kind === GROUP_KIND.MERCHANT && g.cargoValue < 70 ? 'buckboard' : 'prairie_schooner');
         const wagon = createWagonRig(wType, { id: `caravan_w_${g.id}`, x: g.x, y, z: g.z, yaw });
         wagon._isNpcCaravan = true;
         wagon._caravanGroup = g;
@@ -1356,9 +1394,18 @@ export class NpcHydrator {
       simDay: this.npcSim?.simDays || 1.0
     });
     if (report) {
-      this.onOutlawAlert?.(
-        `Witness reported ${report.crimeLabel} in ${report.locationName}: "${report.description}"`
-      );
+      // Attach report to the witness's roaming group so fleeing caravans physically carry it to the next town!
+      if (ent.group) {
+        if (!ent.group.carriedReportIds) ent.group.carriedReportIds = new Set();
+        ent.group.carriedReportIds.add(report.id);
+      }
+      // Only show immediate "Witness reported..." alert if the crime happened inside a town!
+      // Out in the wilderness, fleeing witnesses must physically reach a settlement before town rumors start.
+      if (wc.settlementId) {
+        this.onOutlawAlert?.(
+          `Witness reported ${report.crimeLabel} in ${report.locationName}: "${report.description}"`
+        );
+      }
     }
   }
 

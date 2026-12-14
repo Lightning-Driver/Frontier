@@ -38,8 +38,10 @@ export const CRIME_META = Object.freeze({
   brandishing:  { label: 'brandishing iron in town', severity: 1, bounty: 8,   decayDays: 1.5 },
   theft:        { label: 'theft',                    severity: 2, bounty: 20,  decayDays: 4.5 },
   loaner_theft: { label: 'stealing a loaned rifle',  severity: 2, bounty: 32,  decayDays: 6.0 },
-  horse_theft:  { label: 'horse theft',              severity: 3, bounty: 45,  decayDays: 7.0 },
-  wagon_theft:  { label: 'wagon theft',              severity: 3, bounty: 55,  decayDays: 7.5 },
+  horse_theft:           { label: 'horse theft',              severity: 3, bounty: 45,  decayDays: 7.0 },
+  horse_theft_suspicion: { label: 'suspected horse theft',    severity: 2, bounty: 30,  decayDays: 6.5 },
+  wagon_theft:           { label: 'wagon theft',              severity: 3, bounty: 55,  decayDays: 7.5 },
+  wagon_theft_suspicion: { label: 'suspected wagon theft',    severity: 2, bounty: 38,  decayDays: 7.0 },
   holdup:       { label: 'armed holdup',             severity: 3, bounty: 40,  decayDays: 6.5 },
   assault:      { label: 'shooting assault',         severity: 3, bounty: 50,  decayDays: 7.5 },
   murder:       { label: 'murder',                   severity: 4, bounty: 95,  decayDays: 12.0 }
@@ -301,6 +303,7 @@ export class NpcMemoryStore {
 
     // Regional witness reports — each tracks which settlements & roaming groups have heard it!
     this.witnessReports = [];
+    this.unsolvedThefts = []; // Missing stock noticed locally even when stolen unseen
     this._nextReportId = 1;
     this.onReportRecorded = null;
   }
@@ -530,6 +533,61 @@ export class NpcMemoryStore {
       this.witnessReports.pop();
     }
     this.onReportRecorded?.(report);
+    return report;
+  }
+
+  /**
+   * Records a local unsolved theft (e.g., missing stable horses stolen unseen).
+   * Passing caravans who later arrive here can cross-reference neutral trail sightings against it!
+   */
+  recordUnsolvedTheft({ settlementId, locationName = 'town', crime = 'horse_theft', itemLabel = 'horse', simDay = 1.0 } = {}) {
+    if (!settlementId) return null;
+    const entry = {
+      settlementId,
+      locationName,
+      crime,
+      itemLabel,
+      simDay,
+      matched: false
+    };
+    this.unsolvedThefts.unshift(entry);
+    if (this.unsolvedThefts.length > 24) this.unsolvedThefts.pop();
+    return entry;
+  }
+
+  /**
+   * Cross-references a passing caravan's neutral trail sighting against unsolved local thefts
+   * when that caravan reaches a settlement. Upgrades an unseen theft into a description suspicion report!
+   */
+  matchTrailSightingAtSettlement(settlementId, settlementName, sighting, currentSimDay = 1.0) {
+    if (!settlementId || !sighting || !sighting.playerVisible) return null;
+    const hasHorses = (sighting.extraHorseCount || 0) >= 1;
+    const hasWagon = Boolean(sighting.hasWagon);
+    if (!hasHorses && !hasWagon) return null;
+
+    const theft = this.unsolvedThefts.find(
+      (t) =>
+        !t.matched &&
+        t.settlementId === settlementId &&
+        ((hasWagon && t.crime === 'wagon_theft') || (hasHorses && t.crime === 'horse_theft')) &&
+        t.simDay <= (sighting.simDay || currentSimDay) + 0.08 &&
+        currentSimDay - t.simDay <= 3.0
+    );
+    if (!theft) return null;
+
+    theft.matched = true;
+    const suspicionCrime = theft.crime === 'wagon_theft' ? 'wagon_theft_suspicion' : 'horse_theft_suspicion';
+    const report = this.recordWitnessCrime(-1, {
+      settlementId,
+      locationName: settlementName || theft.locationName,
+      x: sighting.x || 0,
+      z: sighting.z || 0,
+      playerVisible: sighting.playerVisible,
+      crime: suspicionCrime,
+      distance: sighting.distance || 22,
+      visibility: sighting.visibility || 0.85,
+      simDay: currentSimDay
+    });
     return report;
   }
 

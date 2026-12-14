@@ -23,7 +23,7 @@ import {
 import { createHorseRig } from '../character/horseRig.js';
 import { DynamicRopeMesh, createWagonRig } from '../vehicles/wagonRig.js';
 import { getWagonSpec } from '../vehicles/wagonSchema.js';
-import { getMacroWorld } from '../world/macroWorld.js';
+import { getMacroWorld, getSettlementStagingYard } from '../world/macroWorld.js';
 import { getTerrainHeight } from '../world/terrain.js';
 
 function createRng(seed) {
@@ -88,10 +88,11 @@ export function generateStableHorseRecord(seed, { preferredBreed = null, ownerId
 }
 
 export class StableSystem {
-  constructor({ scene, wagonManager, npcSim, interactables = [], colliders = null, getSupportHeight = null } = {}) {
+  constructor({ scene, wagonManager, npcSim, npcMemory = null, interactables = [], colliders = null, getSupportHeight = null } = {}) {
     this.scene = scene;
     this.wagonManager = wagonManager;
     this.npcSim = npcSim;
+    this.npcMemory = npcMemory;
     this.interactables = interactables;
     this.colliders = colliders;
     this.getSupportHeight = getSupportHeight || ((x, z) => getTerrainHeight(x, z));
@@ -106,6 +107,7 @@ export class StableSystem {
     this._corralColliders = [];
     this._hydratedHorses = []; // { record, rig }
     this._hydratedPreviewWagons = []; // Static yard display wagons for sale/rent
+    this.npcRentedWagons = new Map(); // groupId -> physical wagon record rented by an NPC caravan/merchant
     this._economyAccumDays = 0;
     this._nextSeed = 88421;
 
@@ -118,23 +120,21 @@ export class StableSystem {
       const s = settlements[i];
       const rng = createRng((i + 1) * 9187 ^ 0x51a7);
 
-      // Place each town's fenced horse paddock & wagon yard right beside its Livery Stable (never on the road!)
+      // Place each town's fenced horse paddock beside its Livery Stable; place wagons in the Caravan Staging Yard!
       let cx = s.x - 30;
       let cz = s.z + 28;
-      let wx = cx - 12;
-      let wz = cz - 6;
       if (s.id === 'port_merrick') {
         // Directly beside Port Merrick's Hero WESTGATE LIVERY & SMITHY (x=141, z=14.8), clear of all cobblestone streets!
         cx = 141;
         cz = 29.0;
-        wx = 125;
-        wz = 18.0;
       } else if (s.id === 'cape_halcyon') {
         cx = s.x - 74;
         cz = s.z - 29.0;
-        wx = s.x - 90;
-        wz = s.z - 18.0;
       }
+      const yard = getSettlementStagingYard(s);
+      const wx = yard ? yard.x : (cx - 12);
+      const wz = yard ? yard.z : (cz - 6);
+      const wyRot = yard ? yard.rotY : 0;
 
       const horseTarget = s.tier === 'port_city' ? 5 : s.tier === 'railhead_town' ? 4 : 3;
       const horses = [];
@@ -144,11 +144,12 @@ export class StableSystem {
         horses.push(generateStableHorseRecord(this._nextSeed++, { preferredBreed: breed, ownerId: `stable:${s.id}` }));
       }
 
+      // Fixed finite world wagon fleet: players can buy/rent/sell, NPCs ONLY rent & return them!
       const wagonTypes = s.tier === 'port_city'
-        ? ['buckboard', 'buggy', 'prairie_schooner']
+        ? ['buckboard', 'buggy', 'prairie_schooner', 'prairie_schooner']
         : s.tier === 'railhead_town'
-          ? ['buckboard', 'prairie_schooner']
-          : ['buckboard'];
+          ? ['buckboard', 'prairie_schooner', 'prairie_schooner']
+          : ['buckboard', 'prairie_schooner'];
       const wagons = wagonTypes.map((typeId, wi) => {
         const spec = getWagonSpec(typeId);
         return {
@@ -168,12 +169,13 @@ export class StableSystem {
         z: cz,
         wagonYardX: wx,
         wagonYardZ: wz,
+        wagonYardRotY: wyRot,
         horses,
         wagons
       };
       this.stables.set(s.id, stable);
 
-      // Register world interactable post right at the Livery Stable / Corral gate!
+      // Register world interactable post at the Livery Stable (Horses & Deliveries)
       this.interactables.push({
         type: 'stable_shop',
         settlementId: s.id,
@@ -182,6 +184,17 @@ export class StableSystem {
         x: cx,
         z: cz - 5.5,
         radius: 6.5
+      });
+
+      // Register dedicated Wagon Yard interactable at the town's Caravan Staging Yard!
+      this.interactables.push({
+        type: 'wagon_yard',
+        settlementId: s.id,
+        settlementName: s.name,
+        title: `${s.name} Caravan & Wagon Yard`,
+        x: wx,
+        z: wz,
+        radius: 9.0
       });
     }
   }
@@ -196,6 +209,22 @@ export class StableSystem {
     let bestD = maxDist;
     for (const st of this.stables.values()) {
       const d = Math.hypot(pos.x - st.x, pos.z - st.z);
+      if (d < bestD) {
+        bestD = d;
+        best = st;
+      }
+    }
+    return best;
+  }
+
+  getNearestWagonYard(pos, maxDist = 18.5) {
+    if (!pos) return null;
+    let best = null;
+    let bestD = maxDist;
+    for (const st of this.stables.values()) {
+      const wx = st.wagonYardX ?? st.x;
+      const wz = st.wagonYardZ ?? st.z;
+      const d = Math.hypot(pos.x - wx, pos.z - wz);
       if (d < bestD) {
         bestD = d;
         best = st;
@@ -254,7 +283,8 @@ export class StableSystem {
       isOwned: Boolean(horseRecord.isOwned),
       isDelivery: Boolean(isDelivery),
       deliveryDestId,
-      followingChain: true // Automatically follows player / player's horse in a lead string!
+      leadAnchor: 'horse', // Explicitly anchored to player's primary horse unless intentionally led on foot
+      followingChain: true // Automatically follows player's horse in a lead string!
     };
     this.playerExtraHorses.push(entry);
     return entry;
@@ -286,12 +316,10 @@ export class StableSystem {
         continue;
       }
 
-      // Horse 0 follows the player's primary horse (or player if far); Horse i follows Horse i-1!
-      let targetPos = primaryHorsePos || playerPos;
+      // Horse 0 follows its explicit leadAnchor ('horse' = primary mount, 'player' = player on foot); Horse i follows Horse i-1!
+      let targetPos = h.leadAnchor === 'player' ? (playerPos || primaryHorsePos) : (primaryHorsePos || playerPos);
       if (i > 0) {
         targetPos = this.playerExtraHorses[i - 1].position;
-      } else if (primaryHorsePos && playerPos && Math.hypot(playerPos.x - primaryHorsePos.x, playerPos.z - primaryHorsePos.z) > 18) {
-        targetPos = playerPos;
       }
 
       const dx = targetPos.x - h.position.x;
@@ -358,7 +386,9 @@ export class StableSystem {
           h.position.y + 1.35,
           h.position.z + Math.cos(h.yaw) * 1.15
         );
-        const aheadYaw = i > 0 ? this.playerExtraHorses[i - 1].yaw : primaryHorseYaw;
+        const aheadYaw = i > 0
+          ? this.playerExtraHorses[i - 1].yaw
+          : (h.leadAnchor === 'horse' && primaryHorsePos ? primaryHorseYaw : 0);
         tmpB.set(
           targetPos.x - Math.sin(aheadYaw) * 0.85,
           targetPos.y + 1.15,
@@ -369,6 +399,164 @@ export class StableSystem {
         h.leadRope.mesh.visible = false;
       }
     }
+  }
+
+  /**
+   * Returns nearby non-delivery extra horses the player can offer to sell at this stable.
+   */
+  getSellablePlayerHorses(settlementId, playerPos) {
+    const st = this.stables.get(settlementId);
+    if (!st) return [];
+    const out = [];
+    for (let i = 0; i < this.playerExtraHorses.length; i++) {
+      const h = this.playerExtraHorses[i];
+      if (!h || h.isDelivery) continue;
+      const distStable = Math.hypot(h.position.x - st.x, h.position.z - st.z);
+      const distPlayer = playerPos ? Math.hypot(h.position.x - playerPos.x, h.position.z - playerPos.z) : 0;
+      if (distStable <= 45 || distPlayer <= 32) {
+        out.push(h);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Evaluates what this stablemaster thinks of buying a horse from the player:
+   * - Own stolen horse -> Immediate refusal (+ risk of alerting Marshal)
+   * - Word of theft or matching wanted/suspicion description -> Lawful towns refuse; rustic frontier stables offer steep fence discount or refuse
+   * - Clean or uninformed distant town -> Standard ~58% buyback offer
+   */
+  evaluateHorseSale(settlementId, horseEntry, { npcMemory = null, playerVisible = null } = {}) {
+    const st = this.stables.get(settlementId);
+    const rec = horseEntry?.record;
+    if (!st || !rec) return { canSell: false, status: 'invalid', offer: 0, reason: 'Horse unavailable.' };
+
+    const mem = npcMemory || this.npcMemory;
+    const basePrice = Math.max(18, Math.round(rec.price || 40));
+    const cleanOffer = Math.max(12, Math.round(basePrice * 0.58));
+
+    // 1. Trying to sell a horse back to the exact stable you stole it from!
+    if (rec.isStolen && rec.stolenFromId === settlementId) {
+      return {
+        canSell: false,
+        status: 'recognized_own',
+        offer: 0,
+        badge: 'Recognized Stock!',
+        reason: `That's my own missing ${rec.breedLabel}! Get off my lot before I call the Marshal.`
+      };
+    }
+
+    // 2. Check if this town has heard a witness/suspicion report matching the player or this theft
+    const witnessEval = (mem && playerVisible)
+      ? mem.evaluateWitnessMatch({ settlementId, playerVisible })
+      : null;
+    const localReports = mem?.getReportsKnownAt?.({ settlementId }) || [];
+    const knowsHorseTheft = Boolean(
+      rec.isStolen &&
+      localReports.some((r) =>
+        (r.crime === 'horse_theft' || r.crime === 'horse_theft_suspicion') &&
+        (!rec.stolenFromId || r.originSettlementId === rec.stolenFromId)
+      )
+    );
+
+    const isLawfulTown = st.tier === 'port_city' || st.tier === 'railhead_town';
+    const strongMatch = Boolean(witnessEval && witnessEval.score >= 0.50);
+    const mildMatch = Boolean(witnessEval && witnessEval.score >= 0.30);
+
+    if (rec.isStolen && (strongMatch || (knowsHorseTheft && isLawfulTown))) {
+      return {
+        canSell: false,
+        status: 'refused_suspicion',
+        offer: 0,
+        badge: 'Refused · Suspicious',
+        reason: strongMatch
+          ? 'Word reached town matching your description. I won\'t buy questionable horseflesh.'
+          : `Word came in about stolen stock from ${rec.stolenFromName || 'the east'}. Too hot for my corral.`
+      };
+    }
+
+    if (rec.isStolen && (knowsHorseTheft || mildMatch)) {
+      const fenceOffer = Math.max(8, Math.round(basePrice * 0.34));
+      return {
+        canSell: true,
+        status: 'fence_discount',
+        offer: fenceOffer,
+        badge: 'Suspicious · Low Offer',
+        reason: 'No bill of sale and folks are talking—I\'ll give you a quiet discount, take it or ride on.'
+      };
+    }
+
+    if (!rec.isStolen && strongMatch && isLawfulTown) {
+      return {
+        canSell: false,
+        status: 'refused_wanted',
+        offer: 0,
+        badge: 'Refused · Wanted',
+        reason: 'I\'ve seen the Marshal\'s description. Take your business elsewhere.'
+      };
+    }
+
+    return {
+      canSell: true,
+      status: 'clean',
+      offer: cleanOffer,
+      badge: rec.isStolen ? 'Unmarked · No Word Here' : 'Clean Title',
+      reason: 'Fair saddle horse—I\'ll put it straight into the corral.'
+    };
+  }
+
+  /**
+   * Executes selling a player horse to a town stable (or triggers alarm if trying to sell a stable its own stolen stock!).
+   */
+  sellHorse(settlementId, horseId, survivalState, { npcMemory = null, npcHydrator = null, playerVisible = null, playerPos = null } = {}) {
+    const st = this.stables.get(settlementId);
+    if (!st) return { ok: false, reason: 'Stable not found.' };
+    const entry = this.playerExtraHorses.find((h) => h.id === horseId && !h.isDelivery);
+    if (!entry) return { ok: false, reason: 'Bring the horse close to the stable first.' };
+
+    const evalRes = this.evaluateHorseSale(settlementId, entry, { npcMemory, playerVisible });
+    if (!evalRes.canSell) {
+      if (evalRes.status === 'recognized_own' && npcHydrator?.reportCrime && playerPos) {
+        npcHydrator.reportCrime({
+          crime: 'horse_theft',
+          pos: { x: playerPos.x, y: playerPos.y, z: playerPos.z },
+          playerPos,
+          stolenLabel: `${entry.record.breedLabel} horse`
+        });
+      }
+      return { ok: false, reason: evalRes.reason, status: evalRes.status };
+    }
+
+    // Complete sale: remove from player's lead string, clean ownership, add into this stable's real corral stock!
+    const rec = entry.record;
+    this.removeWorldHorse(entry);
+    rec.isOwned = false;
+    rec.isStolen = false;
+    rec.stolenFromId = null;
+    rec.stolenFromName = null;
+    rec.ownerId = `stable:${settlementId}`;
+    rec.traits.isOwned = false;
+    rec.traits.ownerId = `stable:${settlementId}`;
+    st.horses.push(rec);
+
+    if (this._hydratedSettlementId === settlementId) {
+      this._rebuildCorralVisuals(st);
+    }
+
+    survivalState?.addCash?.(evalRes.offer);
+    survivalState?.pushToast?.(
+      evalRes.status === 'fence_discount'
+        ? `Sold ${rec.traits.name} quietly for $${evalRes.offer} (suspicious discount).`
+        : `Sold ${rec.traits.name} (${rec.breedLabel}) to ${st.settlementName} Stables for $${evalRes.offer}!`,
+      evalRes.status === 'fence_discount' ? 'warn' : 'good'
+    );
+    this.npcSim?._logEvent?.(
+      'trade',
+      `${st.settlementName} Stables bought ${rec.traits.name} (${rec.breedLabel}) from a rider for $${evalRes.offer}.`,
+      st.x,
+      st.z
+    );
+    return { ok: true, amount: evalRes.offer, status: evalRes.status };
   }
 
   /**
@@ -403,7 +591,191 @@ export class StableSystem {
   }
 
   /**
-   * Player buys OR rents a wagon out of a stable's finite stock!
+   * NPC caravans & merchants ONLY rent wagons from the finite Caravan Staging Yard pool
+   * and return them upon arrival so the total number of wagons in the world stays conserved!
+   */
+  checkoutNpcWagon(settlementId, groupId, preferredTypes = ['prairie_schooner', 'buckboard']) {
+    if (this.npcRentedWagons.has(groupId)) return this.npcRentedWagons.get(groupId);
+    const st = this.stables.get(settlementId);
+    if (!st || st.wagons.length === 0) return null;
+
+    let idx = -1;
+    for (const pt of preferredTypes) {
+      idx = st.wagons.findIndex((w) => w.typeId === pt);
+      if (idx !== -1) break;
+    }
+    if (idx === -1) idx = 0;
+
+    const rec = st.wagons.splice(idx, 1)[0];
+    this.npcRentedWagons.set(groupId, rec);
+    if (this._hydratedSettlementId === settlementId) {
+      this._rebuildCorralVisuals(st);
+    }
+    return rec;
+  }
+
+  returnNpcWagon(groupId, destSettlementId) {
+    const rec = this.npcRentedWagons.get(groupId);
+    if (!rec) return false;
+    this.npcRentedWagons.delete(groupId);
+    const dst = this.stables.get(destSettlementId) || Array.from(this.stables.values())[0];
+    if (dst) {
+      dst.wagons.push(rec);
+      if (this._hydratedSettlementId === dst.settlementId) {
+        this._rebuildCorralVisuals(dst);
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Returns nearby owned/stolen player wagons eligible to be sold at this Caravan & Wagon Yard.
+   */
+  getSellablePlayerWagons(settlementId, playerPos) {
+    const st = this.stables.get(settlementId);
+    if (!st || !this.wagonManager) return [];
+    const out = [];
+    for (const w of this.wagonManager.wagons) {
+      if (!w || !w.isOwned || w.isRented) continue;
+      const distYard = Math.hypot(w.position.x - (st.wagonYardX ?? st.x), w.position.z - (st.wagonYardZ ?? st.z));
+      const distPlayer = playerPos ? Math.hypot(w.position.x - playerPos.x, w.position.z - playerPos.z) : 0;
+      if (distYard <= 48 || distPlayer <= 34) {
+        out.push(w);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Evaluates what this Wagon Yard master thinks of buying a player's wagon (with stolen & suspicion checks).
+   */
+  evaluateWagonSale(settlementId, wagon, { npcMemory = null, playerVisible = null } = {}) {
+    const st = this.stables.get(settlementId);
+    if (!st || !wagon) return { canSell: false, status: 'invalid', offer: 0, reason: 'Wagon unavailable.' };
+
+    const mem = npcMemory || this.npcMemory;
+    const basePrice = Math.max(45, Math.round(wagon.spec?.buyPrice || 100));
+    const cleanOffer = Math.max(24, Math.round(basePrice * 0.58));
+
+    if (wagon.isStolen && wagon.stolenFromId === settlementId) {
+      return {
+        canSell: false,
+        status: 'recognized_own',
+        offer: 0,
+        badge: 'Recognized Wagon!',
+        reason: `That's my own missing ${wagon.spec.name}! Clear out before I fetch the Marshal.`
+      };
+    }
+
+    const witnessEval = (mem && playerVisible)
+      ? mem.evaluateWitnessMatch({ settlementId, playerVisible })
+      : null;
+    const localReports = mem?.getReportsKnownAt?.({ settlementId }) || [];
+    const knowsWagonTheft = Boolean(
+      wagon.isStolen &&
+      localReports.some((r) =>
+        (r.crime === 'wagon_theft' || r.crime === 'wagon_theft_suspicion') &&
+        (!wagon.stolenFromId || r.originSettlementId === wagon.stolenFromId)
+      )
+    );
+
+    const isLawfulTown = st.tier === 'port_city' || st.tier === 'railhead_town';
+    const strongMatch = Boolean(witnessEval && witnessEval.score >= 0.50);
+    const mildMatch = Boolean(witnessEval && witnessEval.score >= 0.30);
+
+    if (wagon.isStolen && (strongMatch || (knowsWagonTheft && isLawfulTown))) {
+      return {
+        canSell: false,
+        status: 'refused_suspicion',
+        offer: 0,
+        badge: 'Refused · Suspicious',
+        reason: strongMatch
+          ? 'Word reached town matching your description. I won\'t buy a hot wagon.'
+          : `Word came in about a stolen wagon from ${wagon.stolenFromName || 'the east'}. Too risky for my yard.`
+      };
+    }
+
+    if (wagon.isStolen && (knowsWagonTheft || mildMatch)) {
+      const fenceOffer = Math.max(18, Math.round(basePrice * 0.34));
+      return {
+        canSell: true,
+        status: 'fence_discount',
+        offer: fenceOffer,
+        badge: 'Suspicious · Low Offer',
+        reason: 'No bill of sale and folks are talking—I\'ll offer a quiet discount, take it or haul it on.'
+      };
+    }
+
+    if (!wagon.isStolen && strongMatch && isLawfulTown) {
+      return {
+        canSell: false,
+        status: 'refused_wanted',
+        offer: 0,
+        badge: 'Refused · Wanted',
+        reason: 'I\'ve seen the Marshal\'s notice. Take your trade elsewhere.'
+      };
+    }
+
+    return {
+      canSell: true,
+      status: 'clean',
+      offer: cleanOffer,
+      badge: wagon.isStolen ? 'Unmarked · No Word Here' : 'Clean Title',
+      reason: 'Sturdy axles and good wheels—I\'ll park it right in the yard.'
+    };
+  }
+
+  /**
+   * Executes selling a player wagon back into a town's finite Wagon Yard pool!
+   */
+  sellWagon(settlementId, wagon, survivalState, { npcMemory = null, npcHydrator = null, playerVisible = null, playerPos = null } = {}) {
+    const st = this.stables.get(settlementId);
+    if (!st || !wagon) return { ok: false, reason: 'Wagon unavailable.' };
+
+    const evalRes = this.evaluateWagonSale(settlementId, wagon, { npcMemory, playerVisible });
+    if (!evalRes.canSell) {
+      if (evalRes.status === 'recognized_own' && npcHydrator?.reportCrime && playerPos) {
+        npcHydrator.reportCrime({
+          crime: 'wagon_theft',
+          pos: { x: playerPos.x, y: playerPos.y, z: playerPos.z },
+          playerPos,
+          stolenLabel: wagon.spec.name
+        });
+      }
+      return { ok: false, reason: evalRes.reason, status: evalRes.status };
+    }
+
+    const spec = wagon.spec;
+    this.wagonManager.removeWagon(wagon);
+    st.wagons.push({
+      id: `st_w_sold_${this._nextSeed++}`,
+      typeId: spec.id,
+      spec,
+      buyPrice: spec.buyPrice || 100,
+      rentPrice: spec.rentPrice || 12
+    });
+    if (this._hydratedSettlementId === settlementId) {
+      this._rebuildCorralVisuals(st);
+    }
+
+    survivalState?.addCash?.(evalRes.offer);
+    survivalState?.pushToast?.(
+      evalRes.status === 'fence_discount'
+        ? `Sold ${spec.name} quietly for $${evalRes.offer} (suspicious discount).`
+        : `Sold ${spec.name} to ${st.settlementName} Wagon Yard for $${evalRes.offer}!`,
+      evalRes.status === 'fence_discount' ? 'warn' : 'good'
+    );
+    this.npcSim?._logEvent?.(
+      'trade',
+      `${st.settlementName} Wagon Yard bought a ${spec.name} from a traveler for $${evalRes.offer}.`,
+      st.wagonYardX ?? st.x,
+      st.wagonYardZ ?? st.z
+    );
+    return { ok: true, amount: evalRes.offer, status: evalRes.status };
+  }
+
+  /**
+   * Player buys OR rents a wagon out of a yard's finite stock!
    */
   acquireWagon(settlementId, wagonStockId, mode, survivalState) {
     const st = this.stables.get(settlementId);
@@ -632,15 +1004,21 @@ export class StableSystem {
       });
     }
 
-    // Display the stable's finite available wagons parked neatly in the wagon yard beside the livery!
+    // Display the yard's finite available wagons parked neatly along the back of the Caravan Staging Yard!
     const wyX = stable.wagonYardX ?? (stable.x - 12);
     const wyZ = stable.wagonYardZ ?? (stable.z - 5);
-    for (let wi = 0; wi < Math.min(stable.wagons.length, 3); wi++) {
+    const wyRot = stable.wagonYardRotY || 0;
+    const cosR = Math.cos(wyRot);
+    const sinR = Math.sin(wyRot);
+    const visWagons = Math.min(stable.wagons.length, stable.tier === 'port_city' ? 3 : 2);
+    for (let wi = 0; wi < visWagons; wi++) {
       const wRec = stable.wagons[wi];
-      const px = wyX - wi * 4.4;
-      const pz = wyZ;
+      const localX = (wi - (visWagons - 1) * 0.5) * 4.6;
+      const localZ = -2.4;
+      const px = wyX + localX * cosR + localZ * sinR;
+      const pz = wyZ - localX * sinR + localZ * cosR;
       const py = this.getSupportHeight(px, pz, baseY + 1);
-      const preview = createWagonRig(wRec.typeId, { id: `preview_${wRec.id}`, x: px, y: py, z: pz, yaw: Math.PI });
+      const preview = createWagonRig(wRec.typeId, { id: `preview_${wRec.id}`, x: px, y: py, z: pz, yaw: wyRot });
       preview.updateVisuals(0);
       this._corralGroup.add(preview.group);
       this._hydratedPreviewWagons.push({ record: wRec, preview });
@@ -706,9 +1084,22 @@ export class StableSystem {
     const rec = st.horses.splice(idx, 1)[0];
     rec.isOwned = true;
     rec.isStolen = true;
+    rec.stolenFromId = settlementId;
+    rec.stolenFromName = st.settlementName;
+    rec.stolenAtSimDay = this.npcSim?.simDays || 1.0;
     rec.ownerId = 'player';
     rec.traits.isOwned = true;
     rec.traits.ownerId = 'player';
+
+    // Record an unsolved town theft so Port Merrick notices missing corral stock even if done unseen!
+    // Passing caravans who spot the player leading extra horses can later connect the dots here.
+    this.npcMemory?.recordUnsolvedTheft?.({
+      settlementId,
+      locationName: st.settlementName,
+      crime: 'horse_theft',
+      itemLabel: `${rec.breedLabel} horse`,
+      simDay: rec.stolenAtSimDay
+    });
 
     const spawnX = playerPos ? playerPos.x + 1.4 : st.x + 2.5;
     const spawnZ = playerPos ? playerPos.z + 1.4 : st.z + 9.0;
@@ -747,16 +1138,29 @@ export class StableSystem {
 
     const spawnX = playerPos ? playerPos.x : (st.wagonYardX ?? (st.x - 10));
     const spawnZ = playerPos ? playerPos.z : (st.wagonYardZ ?? (st.z - 4));
+    const stolenAtSimDay = this.npcSim?.simDays || 1.0;
     const wagon = this.wagonManager.spawnWagon(rec.typeId, {
       id: `stolen_${rec.id}`,
       x: spawnX,
       z: spawnZ,
-      yaw: Math.PI,
+      yaw: st.wagonYardRotY || Math.PI,
       groundFn: this.getSupportHeight,
       isOwned: true,
       isStolen: true,
+      stolenFromId: settlementId,
+      stolenFromName: st.settlementName,
+      stolenAtSimDay,
       ownerId: 'player',
       isRented: false
+    });
+
+    // Record an unsolved local wagon theft so passing caravans can connect the dots later!
+    this.npcMemory?.recordUnsolvedTheft?.({
+      settlementId,
+      locationName: st.settlementName,
+      crime: 'wagon_theft',
+      itemLabel: rec.spec.name,
+      simDay: stolenAtSimDay
     });
 
     if (this._hydratedSettlementId === settlementId) {

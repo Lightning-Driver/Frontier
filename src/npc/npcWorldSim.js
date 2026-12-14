@@ -100,6 +100,23 @@ export class NpcWorldSimulation {
     this.herdSim = herdSim || null;
   }
 
+  bindStableSystem(stableSystem) {
+    this.stableSystem = stableSystem || null;
+    if (!this.stableSystem) return;
+    // Retroactively rent real finite wagons for initial starter caravans/merchants!
+    for (let i = 0; i < this.groups.length; i++) {
+      const g = this.groups[i];
+      if ((g.kind === GROUP_KIND.CARAVAN || g.kind === GROUP_KIND.MERCHANT) && g.hasRentedWagon === undefined) {
+        const pref = g.kind === GROUP_KIND.MERCHANT
+          ? ['buckboard', 'prairie_schooner']
+          : ['prairie_schooner', 'buckboard'];
+        const rec = this.stableSystem.checkoutNpcWagon(g.fromId, g.id, pref);
+        g.hasRentedWagon = Boolean(rec);
+        g.rentedWagonType = rec ? rec.typeId : null;
+      }
+    }
+  }
+
   /**
    * Removes an eligible NPC from their settlement pool (if settled) so they can ride as
    * part of the player's hired cowboy crew without town routines reclaiming them.
@@ -137,6 +154,9 @@ export class NpcWorldSimulation {
     if (this.npcMemory) {
       this.npcMemory.onReportRecorded = (report) => {
         if (!report) return;
+        // Only log immediate town rumor if the crime was witnessed inside a settlement!
+        // Wilderness witnesses carry their report silently until they physically reach a town.
+        if (!report.originSettlementId) return;
         const msg = `Wanted word in ${report.locationName}: ${report.crimeLabel} by ${report.description}.`;
         this._logEvent('rumor', msg, report.x, report.z, {
           originSettlementId: report.originSettlementId,
@@ -210,21 +230,55 @@ export class NpcWorldSimulation {
         this._pushNewsToBuffer(this.settlementNews, settlementId, carried[i], 16);
       }
     }
-    if (this.npcMemory && group.carriedReportIds && group.carriedReportIds.size > 0) {
+    if (this.npcMemory) {
       const destLoc = this.routes.byId.get(settlementId);
       const destName = settlementName || destLoc?.name || settlementId;
-      for (const repId of group.carriedReportIds) {
-        const newlyReached = this.npcMemory.spreadReportToSettlement(repId, settlementId, destName);
-        if (newlyReached) {
-          const rep = this.npcMemory.getReportById(repId);
-          if (rep && !rep.cleared) {
+
+      // 1. Deliver physically carried witness reports (including wilderness holdups!)
+      if (group.carriedReportIds && group.carriedReportIds.size > 0) {
+        for (const repId of group.carriedReportIds) {
+          const newlyReached = this.npcMemory.spreadReportToSettlement(repId, settlementId, destName);
+          if (newlyReached) {
+            const rep = this.npcMemory.getReportById(repId);
+            if (rep && !rep.cleared) {
+              this._logEvent(
+                'rumor',
+                `${group.name} brought word to ${destName} of a ${rep.crimeLabel} in ${rep.locationName} (${rep.description}).`,
+                destLoc?.x ?? group.x,
+                destLoc?.z ?? group.z,
+                { originSettlementId: settlementId, reportId: rep.id }
+              );
+            }
+          }
+        }
+      }
+
+      // 2. Cross-reference neutral trail sightings (e.g., passing a rider leading extra horses!)
+      //    against unsolved missing-stock thefts in this town!
+      if (group.carriedSightings && group.carriedSightings.length > 0) {
+        for (let si = group.carriedSightings.length - 1; si >= 0; si--) {
+          const sighting = group.carriedSightings[si];
+          const matchedRep = this.npcMemory.matchTrailSightingAtSettlement(
+            settlementId,
+            destName,
+            sighting,
+            this.simDays
+          );
+          if (matchedRep) {
+            group.carriedSightings.splice(si, 1);
+            const isWagonMatch = matchedRep.crime === 'wagon_theft_suspicion';
+            const sightMsg = isWagonMatch
+              ? `${group.name} arrived in ${destName} mentioning a driver hauling a ${sighting.wagonName || 'wagon'} (${matchedRep.description}) — locals now suspect wagon theft!`
+              : `${group.name} arrived in ${destName} mentioning a rider with ${sighting.extraHorseCount} extra horse(s) (${matchedRep.description}) — locals now suspect horse theft!`;
             this._logEvent(
               'rumor',
-              `${group.name} brought word to ${destName} of a ${rep.crimeLabel} in ${rep.locationName} (${rep.description}).`,
+              sightMsg,
               destLoc?.x ?? group.x,
               destLoc?.z ?? group.z,
-              { originSettlementId: settlementId, reportId: rep.id }
+              { originSettlementId: settlementId, reportId: matchedRep.id }
             );
+          } else if (this.simDays - (sighting.simDay || 0) > 3.5) {
+            group.carriedSightings.splice(si, 1);
           }
         }
       }
@@ -683,6 +737,13 @@ export class NpcWorldSimulation {
     const cargoVal = Math.round((hurryRun ? 85 : 35) + stats.totalWealth * 0.28 + this.rng() * 35);
     const labelPrefix = hurryRun ? 'Gold Express: ' : (isMerchant ? 'Freight: ' : '');
 
+    // NPC caravans & merchants ONLY rent from the town's finite Wagon Yard pool (never spawn infinite wagons!)
+    let rentedWagon = null;
+    if (this.stableSystem) {
+      const pref = isMerchant ? ['buckboard', 'prairie_schooner'] : ['prairie_schooner', 'buckboard'];
+      rentedWagon = this.stableSystem.checkoutNpcWagon(originId, groupId, pref);
+    }
+
     const group = {
       id: groupId,
       kind,
@@ -694,6 +755,8 @@ export class NpcWorldSimulation {
       direction: 1,
       isLoop: false,
       pingPong: false,
+      hasRentedWagon: this.stableSystem ? Boolean(rentedWagon) : undefined,
+      rentedWagonType: rentedWagon ? rentedWagon.typeId : null,
       horseTeam,
       slowestBreedLabel: slowestHorse.breedLabel,
       cruiseSpeed,
@@ -834,6 +897,9 @@ export class NpcWorldSimulation {
     for (let i = this.groups.length - 1; i >= 0; i--) {
       const g = this.groups[i];
       if (g.memberIds.length === 0) {
+        if (g.hasRentedWagon) {
+          this.stableSystem?.returnNpcWagon?.(g.id, g.fromId);
+        }
         this.groups.splice(i, 1);
         continue;
       }
@@ -1126,6 +1192,10 @@ export class NpcWorldSimulation {
     const destLoc = this.routes.byId.get(g.toId);
     const arrivedCount = g.memberIds.length;
     if (destLoc) {
+      // Return any NPC-rented wagon to the destination town's finite Wagon Yard pool!
+      if (g.hasRentedWagon) {
+        this.stableSystem?.returnNpcWagon?.(g.id, destLoc.id);
+      }
       // Deliver all physically carried frontier news & witness descriptions to the arrival settlement!
       this._deliverGroupNewsToSettlement(g, destLoc.id, destLoc.name);
       while (g.memberIds.length > 0) {
