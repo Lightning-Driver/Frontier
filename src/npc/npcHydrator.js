@@ -1056,6 +1056,7 @@ export class NpcHydrator {
 
   _killNpcEntity(ent) {
     ent.isDead = true;
+    ent.deathTime = performance.now() * 0.001;
     ent.hp = 0;
     ent.speed = 0;
     ent.combatState = 'calm';
@@ -1069,6 +1070,24 @@ export class NpcHydrator {
     ent.rig.group.rotation.x = -Math.PI * 0.48;
     ent.rig.group.position.y = ent.y + 0.18;
     ent.activityLabel = 'Fallen';
+  }
+
+  /**
+   * Returns active fallen NPC carcasses with world position & deathTime for age-based circling vultures.
+   */
+  getActiveCarcasses(out = []) {
+    for (const ent of this.active.values()) {
+      if (!ent.isDead) continue;
+      out.push({
+        id: `npc_${ent.id}`,
+        x: ent.x,
+        y: ent.y,
+        z: ent.z,
+        deathTime: ent.deathTime || 0,
+        kind: 'human'
+      });
+    }
+    return out;
   }
 
   /**

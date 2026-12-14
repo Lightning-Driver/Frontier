@@ -14,7 +14,7 @@ function el(tag, className = '', text = '') {
 }
 
 const HOTBAR_SLOTS = [
-  { key: '4', label: 'Food',     candidates: ['cooked_steak', 'cooked_pork', 'baked_beans', 'jerky', 'hardtack', 'salted_pork'], fallbackIcon: '🍞' },
+  { key: '4', label: 'Food',     candidates: ['cooked_steak', 'cooked_pork', 'cooked_small_game', 'baked_beans', 'jerky', 'hardtack', 'salted_pork', 'raw_small_game'], fallbackIcon: '🍞' },
   { key: '5', label: 'Drink',    candidates: ['campfire_coffee', 'canteen_full', 'whiskey'], fallbackIcon: '💧' },
   { key: '6', label: 'Medical',  candidates: ['bandage', 'field_splint', 'warming_salve', 'cooling_compress', 'herbal_poultice', 'laudanum'], fallbackIcon: '🩹' },
   { key: '7', label: 'Flint Kit', candidates: ['camp_kit'], fallbackIcon: '🔥' },
@@ -60,6 +60,8 @@ export function createSurvivalUI({
 
   let satchelOpen = false;
   let campfireOpen = false;
+  let activeCampfireRef = null;
+  let campfireRefreshAccum = 0;
 
   // Gold panning minigame state
   let panState = null;
@@ -818,6 +820,8 @@ export function createSurvivalUI({
 
   function renderCampfire() {
     if (!campfireModal || !campfireOpen) return;
+    const fire = activeCampfireRef || campfireSystem.getNearestCampfire(controller.position, 4.2);
+    activeCampfireRef = fire;
     campfireModal.innerHTML = '';
 
     const dlg = el('div', 'frontier-dialog compact');
@@ -826,86 +830,165 @@ export function createSurvivalUI({
     const { clock, phase } = lighting.getTimeLabel();
     tWrap.append(
       el('h2', '', '🔥 Frontier Campfire'),
-      el('div', 'frontier-dialog-sub', `Warmth & Shelter · ${clock} (${phase}) · Health ${Math.round(survivalState.health)}/100`)
+      el('div', 'frontier-dialog-sub', `Real-Time Cooking & Shelter · ${clock} (${phase}) · Health ${Math.round(survivalState.health)}/100`)
     );
-    const closeBtn = el('button', 'topo-btn', 'Leave Fire (Esc)');
-    closeBtn.type = 'button';
-    closeBtn.addEventListener('click', () => closeCampfire());
-    head.append(tWrap, closeBtn);
+    const headBtns = el('div', 'frontier-dialog-actions');
+    const watchBtn = el('button', 'topo-btn', 'Watch Fire (Esc)');
+    watchBtn.type = 'button';
+    watchBtn.addEventListener('click', () => closeCampfire());
+    headBtns.append(watchBtn);
+    head.append(tWrap, headBtns);
 
     const body = el('div', 'frontier-dialog-body');
 
+    // Live 3D Fire Station Status Banner (Pan / Rotating Stick / Tin Coffee Cup)
+    const st = campfireSystem.getStationState(fire);
+    const hasPan = survivalState.hasItem('cast_iron_pan');
+    const hasCup = survivalState.hasItem('tin_cup');
+    const statusBanner = el('div', 'frontier-assayer-banner');
+    const sLeft = el('div');
+    const statusLines = [];
+    if (st?.panItems?.length > 0) {
+      const pTxt = st.panItems.map((it) => `${getItemDef(it.cookedId)?.shortName || 'Meat'} ${it.ready ? '✓ READY' : `${Math.ceil(it.remainingSec)}s`}`).join(', ');
+      statusLines.push(`🍳 Skillet (${st.panItems.length}/3): ${pTxt}`);
+    }
+    if (st?.stickItem) {
+      const it = st.stickItem;
+      statusLines.push(`🪵 Rotating Stick (1/1): ${getItemDef(it.cookedId)?.shortName || 'Meat'} ${it.ready ? '✓ READY' : `${Math.ceil(it.remainingSec)}s`}`);
+    }
+    if (st?.cupJob) {
+      statusLines.push(`☕ Tin Cup: Hot Coffee ${st.cupJob.ready ? '✓ READY' : `boiling (${Math.ceil(st.cupJob.remainingSec)}s)`}`);
+    }
+    sLeft.append(
+      el('div', 'frontier-assayer-title', statusLines.length > 0 ? 'Currently On The Fire (Live 3D)' : 'Campfire Coals Ready'),
+      el('div', 'frontier-assayer-sub', statusLines.length > 0
+        ? statusLines.join(' · ')
+        : `Gear: ${hasPan ? '✓ Iron Skillet (3 slots, 8s)' : 'No Skillet (Stick works: 1 slot, 15s)'} · ${hasCup ? '✓ Tin Coffee Cup (9s)' : 'No Tin Cup ($2.50 at Store)'}`)
+    );
+    const sRight = el('div', 'frontier-dialog-actions');
+    if (st && st.readyCount > 0) {
+      const grabBtn = el('button', 'frontier-buy-btn primary', `Collect Ready (${st.readyCount})`);
+      grabBtn.type = 'button';
+      grabBtn.addEventListener('click', () => {
+        const res = campfireSystem.collectReadyItems(fire, survivalState);
+        if (res.ok) {
+          audio?.foley?.playConsumeSound?.('campfire');
+          const names = res.collected.map((id) => getItemDef(id)?.shortName || id).join(', ');
+          showToast(`Collected ${names} from the fire!`, 'good');
+          refreshHotbar();
+          renderCampfire();
+        }
+      });
+      sRight.appendChild(grabBtn);
+    }
+    if (st && st.cookingCount > 0) {
+      const tendBtn = el('button', 'frontier-buy-btn', 'Kneel & Watch Fire');
+      tendBtn.type = 'button';
+      tendBtn.addEventListener('click', () => {
+        const anim = st.stickItem && !st.stickItem.ready ? 'roast_stick' : 'campfire_tend';
+        closeCampfire({ relock: true });
+        controller.startAction(anim, {
+          duration: 2.6,
+          label: anim === 'roast_stick' ? 'Turning Roasting Stick Over Fire' : 'Tending Campfire Coals',
+          upperBodyOnly: false,
+          lockMovement: true,
+          cancellable: true,
+          gazeFollow: 0.85
+        });
+      });
+      sRight.appendChild(tendBtn);
+    }
+    statusBanner.append(sLeft, sRight);
+    body.appendChild(statusBanner);
+
     const cookGrid = el('div', 'frontier-item-grid');
 
-    // Sear Fresh Plains Steak (Buffalo / Longhorn)
-    const rawSteak = survivalState.getItemCount('raw_steak');
-    const steakCard = el('div', 'frontier-item-card');
-    steakCard.append(
-      el('div', 'frontier-item-name', '🥩 Sear Plains Steak'),
-      el('div', 'frontier-item-desc', 'Sear fresh Buffalo or Longhorn Steak over the coals (+68 Hunger, +18 Health, +18 Warmth).')
-    );
-    const steakFoot = el('div', 'frontier-item-foot');
-    steakFoot.appendChild(el('span', 'frontier-item-owned', `Raw Steak: ${rawSteak}`));
-    const steakBtn = el('button', 'frontier-buy-btn', rawSteak > 0 ? 'Cook 1 Steak' : 'Hunt Buffalo/Cattle');
-    steakBtn.type = 'button';
-    steakBtn.disabled = rawSteak <= 0;
-    steakBtn.addEventListener('click', () => {
-      if (survivalState.removeItem('raw_steak', 1)) {
-        survivalState.addItem('cooked_steak', 1);
-        audio?.foley?.playConsumeSound?.('campfire');
-        showToast('Seared juicy Plains Steak over the campfire!', 'warm');
-        refreshHotbar();
-        renderCampfire();
+    const triggerCook = (method, rawId) => {
+      const res = method === 'pan'
+        ? campfireSystem.startPanCook(fire, rawId, survivalState)
+        : campfireSystem.startStickRoast(fire, rawId, survivalState);
+      if (!res.ok) {
+        showToast(res.reason, 'danger');
+        return;
       }
-    });
-    steakFoot.appendChild(steakBtn);
-    steakCard.appendChild(steakFoot);
-    cookGrid.appendChild(steakCard);
+      audio?.foley?.playConsumeSound?.('campfire');
+      const label = getItemDef(rawId)?.shortName || 'meat';
+      showToast(
+        method === 'pan'
+          ? `Set ${label} sizzling in your Cast-Iron Skillet (~8s)! Press Esc to watch it cook.`
+          : `Skewered ${label} onto the rotating roasting stick (~15s)! Press Esc to watch it turn.`,
+        'warm'
+      );
+      refreshHotbar();
+      renderCampfire();
+    };
 
-    // Cook Raw Salted Pork
-    const rawPork = survivalState.getItemCount('salted_pork');
-    const porkCard = el('div', 'frontier-item-card');
-    porkCard.append(
-      el('div', 'frontier-item-name', '🍖 Fry Salted Pork'),
-      el('div', 'frontier-item-desc', 'Turn Raw Salted Pork into Skillet-Fried Pork (+58 Hunger, +14 Health, +15 Warmth).')
-    );
-    const porkFoot = el('div', 'frontier-item-foot');
-    porkFoot.appendChild(el('span', 'frontier-item-owned', `Raw Pork: ${rawPork}`));
-    const porkBtn = el('button', 'frontier-buy-btn', rawPork > 0 ? 'Cook 1 Pork' : 'Need Raw Pork');
-    porkBtn.type = 'button';
-    porkBtn.disabled = rawPork <= 0;
-    porkBtn.addEventListener('click', () => {
-      if (survivalState.removeItem('salted_pork', 1)) {
-        survivalState.addItem('cooked_pork', 1);
-        audio?.foley?.playConsumeSound?.('campfire');
-        showToast('Cooked Skillet-Fried Pork!', 'warm');
-        refreshHotbar();
-        renderCampfire();
-      }
-    });
-    porkFoot.appendChild(porkBtn);
-    porkCard.appendChild(porkFoot);
-    cookGrid.appendChild(porkCard);
+    const addMeatCard = ({ rawId, title, desc }) => {
+      const count = survivalState.getItemCount(rawId);
+      const card = el('div', 'frontier-item-card');
+      card.append(
+        el('div', 'frontier-item-name', title),
+        el('div', 'frontier-item-desc', `${desc} (Carried: ${count})`)
+      );
+      const foot = el('div', 'frontier-item-foot');
+      foot.style.flexWrap = 'wrap';
+      foot.style.gap = '6px';
 
-    // Brew Campfire Coffee
+      const panFull = (st?.panItems?.length || 0) >= 3;
+      const panBtn = el('button', `frontier-buy-btn${hasPan && count > 0 && !panFull ? ' primary' : ''}`, hasPan ? (panFull ? 'Skillet Full (3/3)' : '🍳 Skillet (8s)') : 'Need Skillet ($7)');
+      panBtn.type = 'button';
+      panBtn.disabled = !hasPan || count <= 0 || panFull;
+      panBtn.addEventListener('click', () => triggerCook('pan', rawId));
+
+      const stickBusy = Boolean(st?.stickItem);
+      const stickBtn = el('button', 'frontier-buy-btn', stickBusy ? 'Stick Busy (1/1)' : '🪵 Roasting Stick (15s)');
+      stickBtn.type = 'button';
+      stickBtn.disabled = count <= 0 || stickBusy;
+      stickBtn.addEventListener('click', () => triggerCook('stick', rawId));
+
+      foot.append(panBtn, stickBtn);
+      card.appendChild(foot);
+      cookGrid.appendChild(card);
+    };
+
+    addMeatCard({
+      rawId: 'raw_steak',
+      title: '🥩 Plains Steak (Buffalo / Cattle)',
+      desc: 'Seared Steak: +68 Hunger, +22 Health, +18 Warmth.'
+    });
+    addMeatCard({
+      rawId: 'salted_pork',
+      title: '🍖 Salted Pork',
+      desc: 'Fried Pork: +58 Hunger, +14 Health, +15 Warmth.'
+    });
+    addMeatCard({
+      rawId: 'raw_small_game',
+      title: '🐇 Small Game (Rabbit / Duck)',
+      desc: 'Roasted Game: +34 Hunger, +10 Health, +12 Warmth.'
+    });
+
+    // Boil Campfire Coffee in Tin Cup (~9s real time!)
     const coffeeBeans = survivalState.getItemCount('coffee_tin');
+    const cupBusy = Boolean(st?.cupJob);
     const coffeeCard = el('div', 'frontier-item-card');
     coffeeCard.append(
-      el('div', 'frontier-item-name', '☕ Brew Hot Tin Coffee'),
-      el('div', 'frontier-item-desc', 'Steep Roasted Coffee Grounds into Hot Tin Coffee (+34 Thirst, +32 Warmth, +30 Stamina).')
+      el('div', 'frontier-item-name', '☕ Boil Hot Tin Coffee (9s)'),
+      el('div', 'frontier-item-desc', `Set Enamel Tin Cup on the fire stones to boil Grounds into Hot Tin Coffee (+34 Thirst, +32 Warmth, +30 Stamina). Grounds: ${coffeeBeans}`)
     );
     const coffeeFoot = el('div', 'frontier-item-foot');
-    coffeeFoot.appendChild(el('span', 'frontier-item-owned', `Coffee Grounds: ${coffeeBeans}`));
-    const coffeeBtn = el('button', 'frontier-buy-btn', coffeeBeans > 0 ? 'Brew 1 Mug' : 'Need Coffee Grounds');
+    coffeeFoot.appendChild(el('span', 'frontier-item-owned', hasCup ? '✓ Tin Cup Owned' : 'Need Tin Cup ($2.50)'));
+    const coffeeBtn = el('button', `frontier-buy-btn${hasCup && coffeeBeans > 0 && !cupBusy ? ' primary' : ''}`, cupBusy ? 'Cup on Fire' : (hasCup ? '☕ Set Cup to Boil (9s)' : 'Buy Tin Cup ($2.50)'));
     coffeeBtn.type = 'button';
-    coffeeBtn.disabled = coffeeBeans <= 0;
+    coffeeBtn.disabled = !hasCup || coffeeBeans <= 0 || cupBusy;
     coffeeBtn.addEventListener('click', () => {
-      if (survivalState.removeItem('coffee_tin', 1)) {
-        survivalState.addItem('campfire_coffee', 1);
+      const res = campfireSystem.startCoffeeBoil(fire, survivalState);
+      if (res.ok) {
         audio?.foley?.playConsumeSound?.('campfire');
-        showToast('Brewed steaming Hot Tin Coffee!', 'warm');
+        showToast('Set your Tin Coffee Cup on the fire stones to boil (~9s)!', 'warm');
         refreshHotbar();
         renderCampfire();
+      } else {
+        showToast(res.reason, 'danger');
       }
     });
     coffeeFoot.appendChild(coffeeBtn);
@@ -1042,9 +1125,10 @@ export function createSurvivalUI({
     campfireModal.appendChild(dlg);
   }
 
-  function openCampfire() {
+  function openCampfire(fireRef = null) {
     if (campfireOpen || survivalState.isDead || controller.isInPortraitMode()) return;
     closeSatchel({ relock: false });
+    activeCampfireRef = fireRef || campfireSystem.getNearestCampfire(controller.position, 4.2);
     campfireOpen = true;
     if (document.pointerLockElement) document.exitPointerLock?.();
     controller.keys?.clear();
@@ -1377,6 +1461,18 @@ export function createSurvivalUI({
         climateVignetteEl.style.opacity = (warmStress * 0.74).toFixed(3);
       } else {
         climateVignetteEl.style.opacity = '0';
+      }
+    }
+
+    // Live-refresh campfire cooking countdowns while Campfire Modal is open!
+    if (campfireOpen) {
+      campfireRefreshAccum += dt;
+      if (campfireRefreshAccum >= 0.4) {
+        campfireRefreshAccum = 0;
+        const st = campfireSystem.getStationState(activeCampfireRef);
+        if (st && (st.cookingCount > 0 || st.readyCount > 0)) {
+          renderCampfire();
+        }
       }
     }
 

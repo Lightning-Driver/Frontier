@@ -304,6 +304,32 @@ export const ITEM_CATALOG = Object.freeze({
     usable: true,
     action: 'pitch_campfire'
   },
+  cast_iron_pan: {
+    id: 'cast_iron_pan',
+    name: 'Cast-Iron Camp Skillet',
+    shortName: 'Iron Skillet',
+    category: ITEM_CATEGORY.TOOL,
+    icon: '🍳',
+    price: 7.0,
+    sellPrice: 3.5,
+    size: 1.6,
+    unique: true,
+    description: 'Heavy trail skillet set directly on campfire coals. Cooks up to 3 cuts of meat at once in ~8s (without a pan, you can still roast 1 cut slowly on a rotating stick in ~15s).',
+    usable: false
+  },
+  tin_cup: {
+    id: 'tin_cup',
+    name: 'Enamel Tin Coffee Cup',
+    shortName: 'Tin Cup',
+    category: ITEM_CATEGORY.TOOL,
+    icon: '☕',
+    price: 2.5,
+    sellPrice: 1.0,
+    size: 0.4,
+    unique: true,
+    description: 'Fire-safe camp mug placed on campfire stones to boil Roasted Coffee Grounds into steaming Hot Tin Coffee (~9s).',
+    usable: false
+  },
   wood_branch: {
     id: 'wood_branch',
     name: 'Deadfall Branch',
@@ -425,6 +451,35 @@ export const ITEM_CATALOG = Object.freeze({
     description: 'Hearty campfire-seared plains steak. Restores +68 Hunger, +22 Health, +18 Stamina & +18 Warmth.',
     usable: true,
     effects: { hunger: 68, health: 22, stamina: 18, warmth: 18 }
+  },
+  raw_small_game: {
+    id: 'raw_small_game',
+    name: 'Raw Small Game',
+    shortName: 'Small Game',
+    category: ITEM_CATEGORY.FOOD,
+    icon: '🐇',
+    price: 2.0,
+    sellPrice: 1.0,
+    shopHidden: true,
+    size: 0.4,
+    description: 'Freshly hunted jackrabbit or river duck. Roast on a stick or skillet over a campfire (+12 Hunger raw, -4 Thirst).',
+    usable: true,
+    cookResult: 'cooked_small_game',
+    effects: { hunger: 12, thirst: -4 }
+  },
+  cooked_small_game: {
+    id: 'cooked_small_game',
+    name: 'Roasted Camp Game',
+    shortName: 'Roast Game',
+    category: ITEM_CATEGORY.FOOD,
+    icon: '🍗',
+    price: 4.5,
+    sellPrice: 2.25,
+    shopHidden: true,
+    size: 0.35,
+    description: 'Crisp fire-roasted rabbit or duck. Light emergency trail meal (+34 Hunger, +10 Health & +12 Warmth).',
+    usable: true,
+    effects: { hunger: 34, health: 10, warmth: 12 }
   },
   buffalo_pelt: {
     id: 'buffalo_pelt',
@@ -592,6 +647,8 @@ export const SHOP_PROVISIONS_IDS = [
   'warming_salve',
   'laudanum',
   'camp_kit',
+  'cast_iron_pan',
+  'tin_cup',
   'hunting_knife',
   'lasso',
   'branding_iron',

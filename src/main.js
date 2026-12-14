@@ -6,6 +6,7 @@ import { getMacroWorld } from './world/macroWorld.js';
 import { createCreekWater } from './world/water.js';
 import { createVillageMaterialLibrary } from './world/textures.js';
 import { createWorldFeatureManager } from './world/worldFeatures.js';
+import { createWildlifeSystem } from './world/wildlife.js';
 import { DEFAULT_CHARACTER_TRAITS } from './character/characterSchema.js';
 import { createCharacterRig } from './character/characterRig.js';
 import { DEFAULT_HORSE_TRAITS } from './character/horseSchema.js';
@@ -154,7 +155,13 @@ controller.setNpcHydrator(npcHydrator);
 
 // 7. Survival State, Campfire System, Specific Gold Panning Claims, Shops, HUD & Procedural Audio
 const survivalState = createSurvivalState();
-const campfireSystem = createCampfireSystem({ scene, sharedMats, lighting, animatedFlames });
+const campfireSystem = createCampfireSystem({
+  scene,
+  sharedMats,
+  lighting,
+  animatedFlames,
+  onToast: (msg, tone) => survivalState.pushToast(msg, tone)
+});
 const goldPanning = createGoldPanningSystem({ scene, sharedMats, survivalState });
 
 const hud = createHUD(lighting, controller, renderer, terrainStreamer, npcSim, npcHydrator);
@@ -295,6 +302,17 @@ npcHydrator.bindHerdSystems(herdSim, herdHydrator);
 combat.setHerdHydrator(herdHydrator);
 contractSystem.bindHerdSystems({ herdSim, herdHydrator, npcHydrator });
 
+const wildlife = createWildlifeSystem({
+  scene,
+  getCarcasses: (out) => {
+    npcHydrator.getActiveCarcasses(out);
+    herdHydrator.getActiveCarcasses(out);
+    return out;
+  },
+  onToast: (msg, tone) => survivalState.pushToast(msg, tone)
+});
+combat.setWildlifeSystem(wildlife);
+
 const stableShop = createStableShop({
   stableSystem,
   survivalState,
@@ -323,7 +341,10 @@ hud.bindDialogueSystems({
 npcHydrator.onNpcFireShot = (shot) => combat.fireNpcShot(shot);
 npcHydrator.onOutlawAlert = (msg) => combatUI.showAlert(msg, 5.0);
 npcHydrator.onWitnessAlert = (msg) => survivalState.pushToast(msg, 'danger');
-npcHydrator.onGunshotNotified = (pos) => npcMemory.recordGunshot(pos, performance.now() * 0.001);
+npcHydrator.onGunshotNotified = (pos) => {
+  npcMemory.recordGunshot(pos, performance.now() * 0.001);
+  wildlife.notifyGunshot(pos);
+};
 
 const devAmbushBtn = document.getElementById('dev-spawn-ambush');
 if (devAmbushBtn) {
@@ -522,13 +543,61 @@ controller.getExtraInteractionPrompt = () => {
       };
     }
   }
-  // 1. Nearby Campfire -> Cook & Rest
-  const fire = campfireSystem.getNearestCampfire(controller.position, 3.6);
-  if (fire) {
+  // 0c. Nearby Harvestable Small Game (Jackrabbit / River Mallard Duck)
+  const nearSmall = wildlife.getNearestHarvestableSmallGame(controller.position, 4.0);
+  if (nearSmall) {
     return {
       key: 'E',
-      text: 'Tend Campfire — Cook, Brew Coffee & Rest',
-      onTrigger: () => survivalUI.openCampfire()
+      text: nearSmall.label,
+      onTrigger: () => {
+        controller.startAction('harvest', {
+          duration: 1.15,
+          label: `Harvesting ${nearSmall.entity.label}`,
+          upperBodyOnly: false,
+          lockMovement: true,
+          cancellable: true,
+          gazeFollow: 0.85,
+          onComplete: () => {
+            if (wildlife.harvestSmallGame(nearSmall.entity, survivalState)) {
+              audio.foley.playConsumeSound?.('eat');
+            }
+          }
+        });
+      }
+    };
+  }
+  // 1. Nearby Campfire -> Collect Ready Cooked Food/Coffee OR Open Campfire Cooking & Resting
+  const fire = campfireSystem.getNearestCampfire(controller.position, 3.6);
+  if (fire) {
+    const fState = campfireSystem.getStationState(fire);
+    if (fState && fState.readyCount > 0) {
+      return {
+        key: 'E',
+        text: `Collect Ready Food / Coffee (${fState.readyCount}) from Campfire`,
+        onTrigger: () => {
+          controller.startAction('campfire_tend', {
+            duration: 0.95,
+            label: 'Collecting Cooked Food from Fire',
+            upperBodyOnly: false,
+            lockMovement: true,
+            cancellable: true,
+            gazeFollow: 0.84,
+            onComplete: () => {
+              const res = campfireSystem.collectReadyItems(fire, survivalState);
+              if (res.ok) {
+                audio.foley.playConsumeSound?.('campfire');
+                survivalState.pushToast(`Collected ${res.collected.length} cooked item${res.collected.length > 1 ? 's' : ''} from the fire!`, 'good');
+              }
+            }
+          });
+        }
+      };
+    }
+    const cookingNote = fState && fState.cookingCount > 0 ? ` (${fState.cookingCount} cooking...)` : '';
+    return {
+      key: 'E',
+      text: `Tend Campfire — Cook (Skillet / Stick), Boil Coffee & Rest${cookingNote}`,
+      onTrigger: () => survivalUI.openCampfire(fire)
     };
   }
   // 2. Nearby Gold Panning Claim or River Shallow
@@ -873,8 +942,10 @@ function animate() {
   stableSystem.update(dt, controller.position, simDaysDelta);
   stableSystem.updateExtraHorses(dt, controller.position, controller.horsePosition, controller.horseYaw);
   goldPanning.update(dt, controller.position, simDaysDelta);
+  campfireSystem.update(dt);
   const pYaw = controller.activeWagon ? controller.activeWagon.yaw : (controller.isMounted ? controller.horseYaw : controller.bodyYaw);
   const pSpeed = controller.activeWagon ? Math.abs(controller.activeWagon.speed) : (controller.isMounted ? Math.abs(controller._horseSpeed) : controller._lastHorizontalSpeed);
+  wildlife.update(dt, controller.position, pSpeed);
   camera.getWorldDirection(_playerLookDir);
   npcHydrator.update(dt, controller.position, lighting.timeHours, {
     playerSpeed: pSpeed,

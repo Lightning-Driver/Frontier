@@ -1067,12 +1067,14 @@ export function createHUD(lighting, controller, renderer = null, terrainStreamer
             : (sv.wetnessRate < -0.01 ? `${sv.wetnessRate.toFixed(1)}/s (Drying)` : '0.0/s');
           const legPen = Math.round((sv.getLegImpairmentFactor?.(Boolean(dialogueDeps.combat?.getEquippedWeaponSpec?.()?.twoHanded)) || 0) * 100);
           const handPen = Math.round((sv.getHandImpairmentFactor?.() || 0) * 100);
+          const wz = sv.wetnessZones || { feet: sv.wetness, legs: sv.wetness, torso: sv.wetness };
           f3Body.innerHTML =
             `<div class="f3-sec">Climate &amp; Wetness</div>` +
             `Biome: ${tel.biomeName || 'Frontier'} · Elev: ${(tel.elevation || 0).toFixed(1)}m<br />` +
             `Base Amb: ${(tel.baseAmbient || 50).toFixed(1)} · Target: ${sv.ambientTemp.toFixed(1)} · Body: ${sv.bodyTemp.toFixed(1)}<br />` +
             `Insul: ${(tel.rawInsulation || 0).toFixed(0)} → Eff: ${(tel.effectiveInsulation || 0).toFixed(1)} · Heat Stress: ${sv.heatExhaustion.toFixed(1)}%<br />` +
             `Wetness: ${sv.wetness.toFixed(1)}% (${wetRateStr})<br />` +
+            `Zones: Feet ${wz.feet.toFixed(0)}% · Legs ${wz.legs.toFixed(0)}% · Torso ${wz.torso.toFixed(0)}%<br />` +
             `<div class="f3-sec">Hitbox Frostbite (Clothing Shield)</div>` +
             `Head (Hat/Scarf): ${fb.head.toFixed(1)}% · Shield ${Math.round(zp.head * 100)}%<br />` +
             `Hands (Gloves):   ${fb.hands.toFixed(1)}% · Shield ${Math.round(zp.hands * 100)}%<br />` +

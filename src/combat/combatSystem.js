@@ -32,6 +32,7 @@ export function createCombatSystem({
   terrainStreamer = null
 }) {
   let _herdHydrator = herdHydrator;
+  let _wildlifeSystem = null;
   const combatAudio = new CombatAudio(audio.engine);
 
   // Ensure camera is in scene so 1st-person viewmodel children render cleanly!
@@ -785,10 +786,31 @@ export function createCombatSystem({
         }
       }
 
+      // Also test huntable Small Game (Jackrabbits & River Mallard Ducks)!
+      let hitSmall = null;
+      if (_wildlifeSystem?.raycastSmallGame) {
+        const sHit = _wildlifeSystem.raycastSmallGame(_rayOrigin, _rayDir, bestDist);
+        if (sHit && sHit.distance < bestDist) {
+          bestDist = sHit.distance;
+          hitEnt = null;
+          hitResult = null;
+          hitAnimal = null;
+          hitSmall = sHit;
+        }
+      }
+
       const endPoint = _tmpHit.copy(_rayOrigin).addScaledVector(_rayDir, bestDist);
       spawnTracer(_tmpA, endPoint, false);
 
-      if (hitAnimal) {
+      if (hitSmall) {
+        spawnImpact(endPoint, 0xc83a2e);
+        if (_wildlifeSystem.killSmallGame(hitSmall.entity)) {
+          combatAudio.playAction('flesh_hit');
+          hitMarkerTimer = 0.26;
+          hitMarkerFatal = true;
+          hitMarkerLabel = `${hitSmall.entity.label} Bagged`;
+        }
+      } else if (hitAnimal) {
         spawnImpact(endPoint, 0xc83a2e);
         const aid = hitAnimal.entity.id;
         const rec = animalHitAccum.get(aid) || { hit: hitAnimal, totalDamage: 0, isFatal: false };
@@ -1265,6 +1287,7 @@ export function createCombatSystem({
     firePlayerWeapon,
     fireNpcShot,
     setHerdHydrator: (hh) => { _herdHydrator = hh; },
+    setWildlifeSystem: (w) => { _wildlifeSystem = w; },
     combatAudio,
     getHudState,
     getAimHand,

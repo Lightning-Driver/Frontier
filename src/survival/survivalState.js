@@ -139,6 +139,70 @@ export function computeZoneColdProtection(outfit) {
   };
 }
 
+/**
+ * Per-zone clothing material soak & dry multipliers:
+ * - Leather / oiled gear (duster, poncho, leather chaps, riding boots): resists soaking & sheds water faster
+ * - Heavy wool / fur / shearling: resists brief splash slightly, but holds water much longer once soaked (slower drying!)
+ * - Light cotton / linen: soaks quickly when submerged, dries quickly in wind/sun
+ */
+export function computeZoneWetnessProps(outfit) {
+  const o = sanitizeOutfit(outfit);
+
+  // Feet (Boots)
+  let feetSoak = 1.25;
+  let feetDry = 1.25;
+  if (o.boots && o.boots !== 'none') {
+    if (o.boots === 'moccasins') {
+      feetSoak = 1.05;
+      feetDry = 0.95;
+    } else {
+      // Stiff oiled leather frontier boots resist shallow creek splashes well!
+      feetSoak = 0.52;
+      feetDry = 1.05;
+    }
+  }
+
+  // Legs (Pants / Chaps / Long Coat Tails)
+  let legsSoak = 1.0;
+  let legsDry = 1.0;
+  if (o.pants === 'leather_chaps') {
+    legsSoak = 0.58;
+    legsDry = 1.15;
+  } else if (o.pants === 'woolly_chaps') {
+    legsSoak = 0.85;
+    legsDry = 0.58;
+  } else if (o.pants === 'riding_skirt' || o.pants === 'frontier_skirt') {
+    legsSoak = 1.18;
+    legsDry = 0.85;
+  }
+
+  // Torso (Coats, Vests & Shirts)
+  let torsoSoak = 1.25;
+  let torsoDry = 1.32;
+  if (o.coat === 'shearling_coat') {
+    torsoSoak = 0.78;
+    torsoDry = 0.55; // Heavy fleece/wool holds water long after soaking!
+  } else if (o.coat === 'duster_coat' || o.coat === 'frontier_poncho' || o.coat === 'buckskin_coat') {
+    torsoSoak = 0.52; // Oiled/waxed canvas & buckskin shed water!
+    torsoDry = 1.12;
+  } else if (o.coat === 'cavalry_coat' || o.coat === 'frock_coat' || o.coat === 'cape_drifter' || o.coat === 'ranch_jacket') {
+    torsoSoak = 0.82;
+    torsoDry = 0.72;
+  } else if (o.vest === 'sheepskin_vest' || o.vest === 'quilted_vest') {
+    torsoSoak = 0.92;
+    torsoDry = 0.68;
+  } else if (o.shirt === 'plaid_flannel' || o.shirt === 'union_suit') {
+    torsoSoak = 1.12;
+    torsoDry = 0.92;
+  }
+
+  return {
+    feet: { soakMult: feetSoak, dryMult: feetDry },
+    legs: { soakMult: legsSoak, dryMult: legsDry },
+    torso: { soakMult: torsoSoak, dryMult: torsoDry }
+  };
+}
+
 export class SurvivalState {
   constructor() {
     // Core vitals (0 - 100)
@@ -149,8 +213,9 @@ export class SurvivalState {
     this.stamina = 100;
     this.bodyTemp = 50; // 0 = Hypothermia, 50 = Ideal Comfort, 100 = Heatstroke
     this.ambientTemp = 52;
-    this.wetness = 0; // 0 = Dry, 100 = Soaked through
-    this.wetnessRate = 0; // Live change/sec for F3 debug telemetry
+    this.wetness = 0; // 0 = Dry, 100 = Soaked through (weighted average of feet/legs/torso)
+    this.wetnessZones = { feet: 0, legs: 0, torso: 0 }; // 0..100 depth-aware & clothes-aware per zone!
+    this.wetnessRate = 0; // Live overall change/sec for F3 debug telemetry
     this.heatExhaustion = 0; // 0..100 sunstroke / heat stress
     this.frostbite = { head: 0, hands: 0, torso: 0, feet: 0 }; // 0..100 per anatomical zone (hitboxes.js)
     this.bleeding = 0; // HP/sec drain while bleeding
@@ -1124,11 +1189,12 @@ export class SurvivalState {
     if (recipeId === 'warming_salve') {
       const hasPork = this.getItemCount('salted_pork') >= 1;
       const hasSteak = this.getItemCount('raw_steak') >= 1;
-      if (this.getItemCount('wild_herbs') < 1 || (!hasPork && !hasSteak)) {
-        return { ok: false, reason: 'Need 1× Wild Herbs + 1× Raw Pork or Raw Steak (for tallow).' };
+      const hasSmall = this.getItemCount('raw_small_game') >= 1;
+      if (this.getItemCount('wild_herbs') < 1 || (!hasPork && !hasSteak && !hasSmall)) {
+        return { ok: false, reason: 'Need 1× Wild Herbs + 1× Raw Pork, Steak, or Small Game (for tallow).' };
       }
       this.removeItem('wild_herbs', 1);
-      this.removeItem(hasPork ? 'salted_pork' : 'raw_steak', 1);
+      this.removeItem(hasPork ? 'salted_pork' : (hasSteak ? 'raw_steak' : 'raw_small_game'), 1);
       this.addItem('warming_salve', 1);
       this._emitChange();
       return { ok: true, msg: 'Mixed Pine & Tallow Warming Salve — ideal for thawing frostbite.' };
@@ -1293,7 +1359,10 @@ export class SurvivalState {
     this.daysSurvived += hours / 24;
     this.stamina = 100;
     this.bodyTemp = 52;
-    this.wetness = Math.max(0, this.wetness - hours * 48);
+    this.wetnessZones.feet = Math.max(0, this.wetnessZones.feet - hours * 48);
+    this.wetnessZones.legs = Math.max(0, this.wetnessZones.legs - hours * 48);
+    this.wetnessZones.torso = Math.max(0, this.wetnessZones.torso - hours * 48);
+    this.wetness = this.wetnessZones.feet * 0.22 + this.wetnessZones.legs * 0.33 + this.wetnessZones.torso * 0.45;
     this.heatExhaustion = Math.max(0, this.heatExhaustion - hours * 35);
     this._thawAllFrostbite(hours * 28);
     this.hunger = clamp(this.hunger - hours * 2.4, 5, 100);
@@ -1348,6 +1417,7 @@ export class SurvivalState {
       stamina: this.stamina,
       bodyTemp: this.bodyTemp,
       wetness: this.wetness,
+      wetnessZones: { ...this.wetnessZones },
       heatExhaustion: this.heatExhaustion,
       frostbite: { ...this.frostbite },
       bleeding: this.bleeding,
@@ -1396,6 +1466,11 @@ export class SurvivalState {
     this.stamina = clamp(Number(d.stamina) ?? 100, 0, 100);
     this.bodyTemp = clamp(Number(d.bodyTemp) ?? 50, 0, 100);
     this.wetness = clamp(Number(d.wetness) || 0, 0, 100);
+    this.wetnessZones = {
+      feet: clamp(Number(d.wetnessZones?.feet ?? this.wetness) || 0, 0, 100),
+      legs: clamp(Number(d.wetnessZones?.legs ?? this.wetness) || 0, 0, 100),
+      torso: clamp(Number(d.wetnessZones?.torso ?? this.wetness) || 0, 0, 100)
+    };
     this.heatExhaustion = clamp(Number(d.heatExhaustion) || 0, 0, 100);
     this.frostbite = {
       head: clamp(Number(d.frostbite?.head) || 0, 0, 100),
@@ -1521,7 +1596,11 @@ export class SurvivalState {
     this.nearCampfire = nearFire;
     this.isIndoors = Boolean(lighting && lighting.interiorFactor > 0.35);
 
-    // --- Wetness (river/lake immersion vs riding/time-of-day/biome drying) ---
+    // --- Depth-Gradual, Clothes-Aware Per-Zone Wetness (Feet, Legs, Torso) ---
+    const charH = characterRig?.traits?.height || 1.75;
+    const outfit = characterRig?.traits?.outfit;
+    const wetProps = computeZoneWetnessProps(outfit);
+
     const feetY = pos.y - (controller.eyeHeight || 1.66);
     const bridgeY = controller._getBridgeSurfaceHeight ? controller._getBridgeSurfaceHeight(pos.x, pos.z) : null;
     const onBridge = bridgeY !== null && feetY >= bridgeY - 0.65;
@@ -1543,6 +1622,12 @@ export class SurvivalState {
       }
     }
 
+    // Riding a horse lifts the rider's boots/legs/torso higher above the riverbed!
+    const mountedLift = (controller.isMounted && controller.horseRig)
+      ? controller.horseRig.getWithersHeight() * 0.44
+      : 0;
+    const effWaterDepth = controller.activeWagon ? 0 : Math.max(0, waterDepth - mountedLift);
+
     const horizSpeed = controller.activeWagon
       ? Math.abs(controller.activeWagon.speed || 0)
       : (controller.isMounted ? Math.abs(controller._horseSpeed || 0) : (controller._lastHorizontalSpeed || 0));
@@ -1559,21 +1644,48 @@ export class SurvivalState {
     const biomeDry = biomeDryMap[biomeId] ?? 0.9;
     const sunDryFactor = 0.55 + Math.max(0, Math.sin(((timeH - 6) / 12) * Math.PI)) * 0.90; // 0.55 night -> 1.45 noon
     const breezeFactor = 1.0 + Math.min(0.85, horizSpeed * 0.08); // riding/moving dries faster
+    const baseDryRate = biomeDry * sunDryFactor * breezeFactor + (this.nearCampfire ? 6.5 : (this.isIndoors ? 2.2 : 0));
 
-    if (waterDepth > 0.25 && !controller.activeWagon) {
-      const soakScale = controller.isMounted ? 0.55 : 1.0;
-      const soakRate = (12.0 + Math.min(2.0, waterDepth) * 24.0) * soakScale;
-      this.wetness = clamp(this.wetness + soakRate * dt, 0, 100);
-      this.wetnessRate = soakRate;
-    } else if (this.wetness > 0) {
-      let dryRate = biomeDry * sunDryFactor * breezeFactor;
-      if (this.nearCampfire) dryRate += 6.5;
-      else if (this.isIndoors) dryRate += 2.2;
-      this.wetness = Math.max(0, this.wetness - dryRate * dt);
-      this.wetnessRate = -dryRate;
-    } else {
-      this.wetnessRate = 0;
+    // Proportional immersion thresholds based on character height:
+    // - Feet/boots: > 6% height (~0.10m) up to 24% height (~0.42m)
+    // - Legs/pants: > 20% height (~0.35m) up to 54% height (~0.95m)
+    // - Torso/shirt/coat: > 50% height (~0.88m) up to 82% height (~1.44m)
+    const zoneTargets = {
+      feet: effWaterDepth > charH * 0.06
+        ? clamp(((effWaterDepth - charH * 0.06) / (charH * 0.18)) * 100, 12, 100)
+        : 0,
+      legs: effWaterDepth > charH * 0.20
+        ? clamp(((effWaterDepth - charH * 0.20) / (charH * 0.34)) * 100, 0, 100)
+        : 0,
+      torso: effWaterDepth > charH * 0.50
+        ? clamp(((effWaterDepth - charH * 0.50) / (charH * 0.32)) * 100, 0, 100)
+        : 0
+    };
+
+    const prevWet = this.wetness;
+    for (const zk of ['feet', 'legs', 'torso']) {
+      const cur = this.wetnessZones[zk];
+      const tgt = zoneTargets[zk];
+      const props = wetProps[zk];
+      if (tgt > cur + 0.1) {
+        // Gradual soaking scaled by how submerged the zone is & clothing water resistance
+        const soakRate = (5.5 + (tgt / 100) * 14.0) * props.soakMult;
+        this.wetnessZones[zk] = Math.min(tgt, cur + soakRate * dt);
+      } else if (cur > tgt) {
+        // Dry naturally above the waterline (even your dry shirt/legs dry while boots stand in shallow water!)
+        const dryRate = baseDryRate * props.dryMult;
+        this.wetnessZones[zk] = Math.max(tgt, cur - dryRate * dt);
+      }
     }
+
+    this.wetness = clamp(
+      this.wetnessZones.feet * 0.22 +
+      this.wetnessZones.legs * 0.33 +
+      this.wetnessZones.torso * 0.45,
+      0,
+      100
+    );
+    this.wetnessRate = dt > 0.0001 ? (this.wetness - prevWet) / dt : 0;
 
     // --- Ambient & Body Temperature (Biome + Diurnal + Elevation + Clothing Insulation + Wetness) ---
     const diurnal = Math.sin(((timeH - 8) / 24) * Math.PI * 2); // Peak ~14:00, coldest ~02:00
@@ -1587,7 +1699,6 @@ export class SurvivalState {
     const elevationChill = feetY > 36 ? Math.min(14, (feetY - 36) * 0.24) : 0;
     baseAmbient -= elevationChill;
 
-    const outfit = characterRig?.traits?.outfit;
     const rawInsulation = characterRig ? computeOutfitInsulation(outfit) : 6;
     const zoneProt = computeZoneColdProtection(outfit);
     const wetFrac = this.wetness / 100;
@@ -1608,18 +1719,25 @@ export class SurvivalState {
     this.lastTelemetry.rawInsulation = rawInsulation;
     this.lastTelemetry.effectiveInsulation = effectiveInsulation;
     this.lastTelemetry.zoneProtection = zoneProt;
-    this.lastTelemetry.waterDepth = waterDepth;
+    this.lastTelemetry.waterDepth = effWaterDepth;
     this.lastTelemetry.riverSpeed = riverSpeed;
     this.lastTelemetry.dryFactor = biomeDry * sunDryFactor * breezeFactor;
 
-    // --- Per-Zone Hitbox Frostbite (Head, Hands/Gloves, Torso, Feet/Boots) ---
+    // --- Per-Zone Hitbox Frostbite (Uses per-zone wetness so dry shirt/hands aren't chilled by wet boots!) ---
     const freezingAir = !this.nearCampfire && !this.isIndoors && (baseAmbient < 24 || this.bodyTemp < 22);
+    const zoneWetMap = {
+      head: this.wetnessZones.torso > 85 ? 0.55 : 0,
+      hands: Math.max(this.wetnessZones.torso, this.wetnessZones.legs * 0.45) / 100,
+      torso: this.wetnessZones.torso / 100,
+      feet: this.wetnessZones.feet / 100
+    };
     const zones = ['head', 'hands', 'torso', 'feet'];
     for (let z = 0; z < zones.length; z++) {
       const zk = zones[z];
-      const prot = zoneProt[zk] * (1.0 - wetFrac * 0.45);
-      // Unprotected extremities freeze much faster than insulated torso/covered hands & feet!
-      const effectiveZoneTemp = baseAmbient + prot * 22.0 - wetFrac * 14.0;
+      const zWet = zoneWetMap[zk];
+      const prot = zoneProt[zk] * (1.0 - zWet * 0.45);
+      // Unprotected or wet extremities freeze much faster than dry insulated torso/covered hands & feet!
+      const effectiveZoneTemp = baseAmbient + prot * 22.0 - zWet * 14.0;
       if (freezingAir && effectiveZoneTemp < 18) {
         const severity = (18 - effectiveZoneTemp) / 18;
         const rate = (0.35 + severity * 1.95) * (1.0 - prot * 0.72);

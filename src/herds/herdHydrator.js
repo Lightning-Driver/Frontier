@@ -763,6 +763,7 @@ export class HerdHydrator {
     if (killed) {
       rec.hp = 0;
       rec.dead = true;
+      rec.deathTime = performance.now() * 0.001;
       ent.state = 'dead';
       ent.speed = 0;
       ent.vx = 0;
@@ -782,6 +783,22 @@ export class HerdHydrator {
       }
     }
     return { killed, entity: ent };
+  }
+
+  getActiveCarcasses(out = []) {
+    for (let i = 0; i < this._activeList.length; i++) {
+      const ent = this._activeList[i];
+      if (!ent.record?.dead) continue;
+      out.push({
+        id: `animal_${ent.id}`,
+        x: ent.x,
+        y: ent.y,
+        z: ent.z,
+        deathTime: ent.record.deathTime || 0,
+        kind: ent.record.species || 'animal'
+      });
+    }
+    return out;
   }
 
   getNearestInteractableAnimal(playerPos, maxDist = 4.6) {

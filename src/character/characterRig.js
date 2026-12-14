@@ -3351,11 +3351,11 @@ export class CharacterRig {
       return;
     }
 
-    if (id === 'forage' || id === 'harvest' || id === 'campfire_pitch' || id === 'splint' || id === 'extract_bullet') {
+    if (id === 'forage' || id === 'harvest' || id === 'campfire_pitch' || id === 'campfire_tend' || id === 'roast_stick' || id === 'splint' || id === 'extract_bullet') {
       // Full-body proportional crouch / kneel down to ground
       const inOut = Math.min(smooth(p / 0.22), smooth((1 - p) / 0.22));
       const crouch = inOut * w;
-      const isKneel = id === 'campfire_pitch' || id === 'splint' || id === 'extract_bullet';
+      const isKneel = id === 'campfire_pitch' || id === 'campfire_tend' || id === 'roast_stick' || id === 'splint' || id === 'extract_bullet';
       const dropFrac = isKneel ? 0.46 : 0.40;
       pel.position.y = THREE.MathUtils.lerp(pel.position.y, this._pelvisBaseY * (1 - dropFrac), crouch);
 
@@ -3375,6 +3375,22 @@ export class CharacterRig {
         lerpJoint(rSh, -1.06 + strike * 0.26, 0.30, -(0.16 + flare), crouch);
         lerpJoint(rEl, -0.98 - strike * 0.28, 0, 0.22, crouch);
         lerpJoint(hd, 0.36 + strike * 0.04, 0, 0, crouch);
+      } else if (id === 'campfire_tend') {
+        // Reaching forward over campfire stones to set skillet / tin cup / retrieve cooked food
+        const reach = Math.sin(p * Math.PI);
+        lerpJoint(lSh, -0.82 - reach * 0.32, -0.14, 0.16 + flare, crouch);
+        lerpJoint(lEl, -0.68 + reach * 0.18, 0, -0.12, crouch);
+        lerpJoint(rSh, -0.88 - reach * 0.42, 0.16, -(0.16 + flare), crouch);
+        lerpJoint(rEl, -0.62 + reach * 0.22, 0, 0.12, crouch);
+        lerpJoint(hd, 0.38 + reach * 0.06, 0, 0, crouch);
+      } else if (id === 'roast_stick') {
+        // Kneeling beside fire, slowly turning the roasting stick over the flames!
+        const turn = Math.sin(p * Math.PI * 4);
+        lerpJoint(lSh, -0.86, -0.18, 0.18 + flare, crouch);
+        lerpJoint(lEl, -0.82, 0, -0.14, crouch);
+        lerpJoint(rSh, -1.08 + turn * 0.08, 0.18, -(0.16 + flare), crouch);
+        lerpJoint(rEl, -0.78 + turn * 0.14, turn * 0.22, 0.14, crouch);
+        lerpJoint(hd, 0.36 + turn * 0.03, 0, 0, crouch);
       } else if (id === 'splint' || id === 'extract_bullet') {
         const wrap = Math.sin(p * Math.PI * 5);
         const flinch = id === 'extract_bullet' && p > 0.48 && p < 0.72 ? Math.sin(((p - 0.48) / 0.24) * Math.PI) : 0;
